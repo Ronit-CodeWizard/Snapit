@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -32,7 +32,7 @@ jobs:
           node-version: 24
 
       - name: Install dependencies
-        run: npm install --no-fund --no-audit
+        run: npm install --legacy-peer-deps --no-fund --no-audit
 
       - name: Type check
         run: npm run lint
@@ -70,8 +70,13 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Install Android SDK Platform 36 & Build-Tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+
       - name: Install dependencies
-        run: npm install --no-fund --no-audit
+        run: npm install --legacy-peer-deps --no-fund --no-audit
 
       - name: Build web assets
         run: npm run build
