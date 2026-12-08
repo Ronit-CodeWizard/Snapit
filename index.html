@@ -24,11 +24,14 @@
     <meta id="themeColorMeta" name="theme-color" content="#F2F2F4" />
     <script>
       try {
-        if (localStorage.getItem('code-snapshot-studio-theme') === 'dark') {
+        if (localStorage.getItem('code-snapshot-studio-theme') !== 'light') {
           document.documentElement.setAttribute('data-theme', 'dark');
           document.getElementById('themeColorMeta').setAttribute('content', '#08080A');
         }
-      } catch (e) {}
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        document.getElementById('themeColorMeta').setAttribute('content', '#08080A');
+      }
     </script>
 
     <link
@@ -106,7 +109,10 @@
       <main id="studioLayout" class="studio-layout" data-mobile-tab="code">
         <aside class="settings-column" aria-label="Snapshot settings">
           <section class="card" data-mobile-panel="code" aria-labelledby="codeCardHeading">
-            <h2 id="codeCardHeading" class="card-title">Code</h2>
+            <div class="field-label-row">
+              <h2 id="codeCardHeading" class="card-title" style="margin-bottom: 0;">Code</h2>
+              <button id="resetCodeBtn" type="button" class="field-reset-btn" title="Clear writing space">Reset</button>
+            </div>
 
             <div class="field-group">
               <span class="field-label">Quick setup</span>
@@ -154,13 +160,18 @@
               </div>
 
               <div class="field-col field-col--size">
-                <span id="fontSizeLabel" class="field-label">Font size</span>
+                <div class="field-label-row">
+                  <span id="fontSizeLabel" class="field-label">Font size</span>
+                  <button id="resetFontSizeBtn" type="button" class="field-reset-btn" title="Reset to default (12px)">Reset</button>
+                </div>
                 <select id="fontSizeSelect" class="select-input select-input--compact" aria-labelledby="fontSizeLabel">
                   <option value="12" selected>12px</option>
                   <option value="14">14px</option>
                   <option value="16">16px</option>
                   <option value="18">18px</option>
                   <option value="20">20px</option>
+                  <option value="24">24px</option>
+                  <option value="28">28px</option>
                 </select>
               </div>
             </div>
@@ -171,7 +182,10 @@
 
             <div class="color-grid">
               <div id="windowBgPicker" class="color-control" data-align="left">
-                <span id="windowBgLabel" class="field-label">Window background</span>
+                <div class="field-label-row">
+                  <span id="windowBgLabel" class="field-label">Window background</span>
+                  <button id="resetWindowBgBtn" type="button" class="field-reset-btn" title="Reset to default (#0D1117)">Reset</button>
+                </div>
                 <input id="windowBgInput" type="hidden" value="#0D1117" />
                 <button
                   id="windowBgTrigger"
@@ -187,7 +201,10 @@
               </div>
 
               <div id="titleBarBgPicker" class="color-control" data-align="right">
-                <span id="titleBarBgLabel" class="field-label">Title bar</span>
+                <div class="field-label-row">
+                  <span id="titleBarBgLabel" class="field-label">Title bar</span>
+                  <button id="resetTitleBarBgBtn" type="button" class="field-reset-btn" title="Reset to default (#1B1F25)">Reset</button>
+                </div>
                 <input id="titleBarBgInput" type="hidden" value="#1B1F25" />
                 <button
                   id="titleBarBgTrigger"
@@ -219,6 +236,14 @@
                 <span class="toggle-label">Wrap long lines</span>
               </label>
             </div>
+
+            <div class="field-group" style="margin-top: 10px;">
+              <div class="field-label-row">
+                <span id="snapSizeLabel" class="field-label">Snap width / length</span>
+                <button id="resetSnapSizeBtn" type="button" class="field-reset-btn" title="Reset to Auto">Reset</button>
+              </div>
+              <input id="snapWidthInput" type="text" class="text-input text-input--compact" value="auto" placeholder="200px" aria-labelledby="snapSizeLabel" autocomplete="off" spellcheck="false" />
+            </div>
           </section>
 
           <section class="card" data-mobile-panel="export" aria-labelledby="exportCardHeading">
@@ -240,13 +265,25 @@
               </label>
             </div>
 
+            <div class="field-group">
+              <span id="saveFolderLabel" class="field-label">Save folder / path</span>
+              <div class="folder-select-row">
+                <input id="folderPathInput" type="text" class="text-input text-input--compact" readonly value="Default Browser Downloads" placeholder="Select save folder..." aria-labelledby="saveFolderLabel" />
+                <button id="selectFolderBtn" type="button" class="secondary-button secondary-button--compact">Select folder...</button>
+              </div>
+            </div>
+
             <div class="export-actions">
               <button id="downloadBtn" type="button" class="primary-button">
                 Download snapshot
               </button>
 
-              <button id="shareBtn" type="button" class="secondary-button" hidden>
-                Share snapshot
+              <button id="shareBtn" type="button" class="secondary-button share-icon-btn" aria-label="Share snapshot" title="Share snapshot">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                  <polyline points="16 6 12 2 8 6" />
+                  <line x1="12" y1="2" x2="12" y2="15" />
+                </svg>
               </button>
             </div>
 

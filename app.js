@@ -41,6 +41,31 @@ const LANGUAGE_META = {
   plaintext: { label: 'Plain Text', hljs: 'plaintext', devicon: '', color: '#8B949E' },
 };
 
+const LANGUAGE_DEFAULT_FILES = {
+  html: 'index.html',
+  css: 'style.css',
+  javascript: 'script.js',
+  typescript: 'app.ts',
+  python: 'main.py',
+  java: 'Main.java',
+  json: 'package.json',
+  bash: 'script.sh',
+  sql: 'query.sql',
+  go: 'main.go',
+  rust: 'main.rs',
+  c: 'main.c',
+  cpp: 'main.cpp',
+  csharp: 'Program.cs',
+  php: 'index.php',
+  ruby: 'main.rb',
+  swift: 'main.swift',
+  kotlin: 'Main.kt',
+  dart: 'main.dart',
+  yaml: 'config.yaml',
+  markdown: 'README.md',
+  plaintext: 'notes.txt',
+};
+
 const EXTENSION_MAP = {
   css: 'css',
   js: 'javascript',
@@ -134,6 +159,14 @@ const els = {
   studioLayout: document.getElementById('studioLayout'),
   mobileTabButtons: Array.from(document.querySelectorAll('.mobile-tab-btn')),
   presetKeys: Array.from(document.querySelectorAll('.preset-key')),
+  resetFontSizeBtn: document.getElementById('resetFontSizeBtn'),
+  resetWindowBgBtn: document.getElementById('resetWindowBgBtn'),
+  resetTitleBarBgBtn: document.getElementById('resetTitleBarBgBtn'),
+  folderPathInput: document.getElementById('folderPathInput'),
+  selectFolderBtn: document.getElementById('selectFolderBtn'),
+  resetCodeBtn: document.getElementById('resetCodeBtn'),
+  snapWidthInput: document.getElementById('snapWidthInput'),
+  resetSnapSizeBtn: document.getElementById('resetSnapSizeBtn'),
 };
 
 const THEME_STORAGE_KEY = 'code-snapshot-studio-theme';
@@ -635,6 +668,7 @@ function enhanceColorPicker({ controlEl, triggerEl, inputEl, hexLabelEl, swatchE
 
   closeHandlers.push(close);
   renderUI(true);
+  return { setHex };
 }
 
 function detectLanguageFromFilename(rawFilename) {
@@ -963,6 +997,29 @@ function applyAppearance() {
   els.snapshotNode.classList.toggle('is-wrapped', wrapLines);
   if (els.snapshotExportFrame) {
     els.snapshotExportFrame.classList.toggle('is-wrapped', wrapLines);
+  }
+
+  const snapWidthVal = els.snapWidthInput ? els.snapWidthInput.value.trim().toLowerCase() : '';
+  if (snapWidthVal === 'auto') {
+    els.snapshotNode.style.width = 'max-content';
+    els.snapshotNode.style.minWidth = '100%';
+    els.snapshotNode.style.maxWidth = 'none';
+  } else if (snapWidthVal === '') {
+    els.snapshotNode.style.width = '200px';
+    els.snapshotNode.style.minWidth = '200px';
+    els.snapshotNode.style.maxWidth = '200px';
+  } else {
+    let formattedWidth = snapWidthVal;
+    if (/^\d+$/.test(snapWidthVal)) {
+      const num = Math.max(200, Number(snapWidthVal));
+      formattedWidth = `${num}px`;
+    } else if (/^\d+px$/i.test(snapWidthVal)) {
+      const num = Math.max(200, parseInt(snapWidthVal, 10));
+      formattedWidth = `${num}px`;
+    }
+    els.snapshotNode.style.width = formattedWidth;
+    els.snapshotNode.style.minWidth = formattedWidth;
+    els.snapshotNode.style.maxWidth = formattedWidth;
   }
 }
 
@@ -1322,9 +1379,37 @@ async function buildPngBlob() {
   return pngBlob;
 }
 
+let selectedDirectoryHandle = null;
+
+async function saveSnapshotFile(blobOrDataUrl, filename) {
+  let blob = blobOrDataUrl;
+  if (!(blob instanceof Blob)) {
+    const res = await fetch(blobOrDataUrl);
+    blob = await res.blob();
+  }
+
+  if (selectedDirectoryHandle) {
+    try {
+      const fileHandle = await selectedDirectoryHandle.getFileHandle(filename, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return;
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        console.warn('Directory write failed, falling back to browser download', err);
+      } else {
+        return;
+      }
+    }
+  }
+
+  triggerDownload(blob, filename);
+}
+
 async function exportPng() {
   const pngBlob = await buildPngBlob();
-  triggerDownload(pngBlob, getExportFilename('png'));
+  await saveSnapshotFile(pngBlob, getExportFilename('png'));
 }
 
 async function exportJpg() {
@@ -1337,7 +1422,7 @@ async function exportJpg() {
     cacheBust: true,
     backgroundColor: '#FFFFFF',
   });
-  triggerDownload(dataUrl, getExportFilename('jpg'));
+  await saveSnapshotFile(dataUrl, getExportFilename('jpg'));
 }
 
 async function exportSvg() {
@@ -1347,7 +1432,7 @@ async function exportSvg() {
   });
   const svgXml = dataUriToSvgString(dataUrl);
   const blob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-  triggerDownload(blob, getExportFilename('svg'));
+  await saveSnapshotFile(blob, getExportFilename('svg'));
 }
 
 async function buildSnapshotFileForShare(format) {
@@ -1416,44 +1501,43 @@ async function handleDownload() {
 }
 
 async function handleShare() {
-  if (isExporting || typeof navigator.share !== 'function') return;
+  if (isExporting) return;
 
   const format = els.exportFormatSelect.value;
   isExporting = true;
   els.downloadBtn.disabled = true;
-  if (els.shareBtn) {
-    els.shareBtn.disabled = true;
-    els.shareBtn.textContent = 'Preparing...';
-  }
+  if (els.shareBtn) els.shareBtn.disabled = true;
   els.exportError.hidden = true;
   els.exportError.textContent = '';
 
   try {
     const file = await buildSnapshotFileForShare(format);
-    if (typeof navigator.canShare === 'function' && !navigator.canShare({ files: [file] })) {
-      triggerDownload(file, file.name);
+    if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        files: [file],
+        title: file.name,
+      });
       return;
     }
-    await navigator.share({
-      files: [file],
-      title: file.name,
-    });
+
+    if (navigator.clipboard && window.ClipboardItem && file.type.startsWith('image/')) {
+      await navigator.clipboard.write([
+        new ClipboardItem({ [file.type]: file })
+      ]);
+      alert('Snapshot image copied to clipboard!');
+      return;
+    }
+
+    triggerDownload(file, file.name);
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       return;
     }
-    const message = err instanceof Error && err.message
-      ? err.message
-      : 'Could not share snapshot. Please try downloading instead.';
-    els.exportError.textContent = message;
-    els.exportError.hidden = false;
+    triggerDownload(file, file.name);
   } finally {
     isExporting = false;
     els.downloadBtn.disabled = false;
-    if (els.shareBtn) {
-      els.shareBtn.disabled = false;
-      els.shareBtn.textContent = 'Share snapshot';
-    }
+    if (els.shareBtn) els.shareBtn.disabled = false;
   }
 }
 
@@ -1533,9 +1617,11 @@ function applySiteTheme(theme) {
 
 function getSavedSiteTheme() {
   try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === 'dark' ? 'dark' : 'light';
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved) return saved === 'dark' ? 'dark' : 'light';
+    return 'dark';
   } catch {
-    return 'light';
+    return 'dark';
   }
 }
 
@@ -2852,7 +2938,7 @@ function init() {
   enhanceCustomSelect(els.fontSizeSelect, true);
   enhanceCustomSelect(els.exportFormatSelect, false);
 
-  enhanceColorPicker({
+  const windowBgColorPicker = enhanceColorPicker({
     controlEl: els.windowBgPicker,
     triggerEl: els.windowBgTrigger,
     inputEl: els.windowBgInput,
@@ -2862,7 +2948,7 @@ function init() {
     onChange: applyAppearance,
   });
 
-  enhanceColorPicker({
+  const titleBarBgColorPicker = enhanceColorPicker({
     controlEl: els.titleBarBgPicker,
     triggerEl: els.titleBarBgTrigger,
     inputEl: els.titleBarBgInput,
@@ -2911,7 +2997,13 @@ function init() {
     });
   }
 
-  els.languageSelect.addEventListener('change', updateSnapshotContent);
+  els.languageSelect.addEventListener('change', () => {
+    const lang = els.languageSelect.value;
+    if (lang !== 'auto' && LANGUAGE_DEFAULT_FILES[lang]) {
+      els.filenameInput.value = LANGUAGE_DEFAULT_FILES[lang];
+    }
+    updateSnapshotContent();
+  });
   setupSmartEditor(els.codeInput);
 
   if (els.snapshotCodeWrap) {
@@ -2923,6 +3015,77 @@ function init() {
   }
 
   els.fontSizeSelect.addEventListener('change', applyAppearance);
+
+  if (els.resetFontSizeBtn) {
+    els.resetFontSizeBtn.addEventListener('click', () => {
+      if (els.fontSizeSelect) els.fontSizeSelect.value = '12';
+      syncCustomSelect(els.fontSizeSelect);
+      applyAppearance();
+    });
+  }
+
+  if (els.resetCodeBtn) {
+    els.resetCodeBtn.addEventListener('click', () => {
+      els.codeInput.value = '';
+      updateSnapshotContent();
+    });
+  }
+
+  if (els.snapWidthInput) {
+    els.snapWidthInput.addEventListener('input', applyAppearance);
+  }
+
+  if (els.resetSnapSizeBtn) {
+    els.resetSnapSizeBtn.addEventListener('click', () => {
+      if (els.snapWidthInput) els.snapWidthInput.value = 'auto';
+      applyAppearance();
+    });
+  }
+
+  if (els.resetWindowBgBtn && windowBgColorPicker) {
+    els.resetWindowBgBtn.addEventListener('click', () => {
+      windowBgColorPicker.setHex('#0D1117', true);
+    });
+  }
+
+  if (els.resetTitleBarBgBtn && titleBarBgColorPicker) {
+    els.resetTitleBarBgBtn.addEventListener('click', () => {
+      titleBarBgColorPicker.setHex('#1B1F25', true);
+    });
+  }
+
+  if (els.selectFolderBtn) {
+    els.selectFolderBtn.addEventListener('click', async () => {
+      if (window.self !== window.top) {
+        if (els.folderPathInput) {
+          els.folderPathInput.value = 'Default Downloads (Restricted in preview iframe)';
+        }
+        alert('Directory picker is restricted inside preview iframes. Snapshots will download to your default Downloads folder.');
+        return;
+      }
+
+      if (typeof window.showDirectoryPicker === 'function') {
+        try {
+          selectedDirectoryHandle = await window.showDirectoryPicker();
+          if (els.folderPathInput) {
+            els.folderPathInput.value = `Folder: ${selectedDirectoryHandle.name}`;
+          }
+        } catch (err) {
+          if (err.name !== 'AbortError') {
+            if (els.folderPathInput) {
+              els.folderPathInput.value = 'Browser Default Downloads';
+            }
+          }
+        }
+      } else {
+        if (els.folderPathInput) {
+          els.folderPathInput.value = 'Browser Default Downloads (API not supported)';
+        }
+        alert('File System Access API (directory selection) is not supported in this browser. Files will download to your default Downloads folder.');
+      }
+    });
+  }
+
   els.showControlsInput.addEventListener('change', applyAppearance);
   els.showFilenameInput.addEventListener('change', applyAppearance);
   els.wrapLinesInput.addEventListener('change', applyAppearance);
@@ -2968,15 +3131,8 @@ function setupMobileTabs() {
 
 function setupShareButton() {
   if (!els.shareBtn) return;
-  const supportsFileShare =
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof File === 'function';
-
-  if (supportsFileShare) {
-    els.shareBtn.hidden = false;
-    els.shareBtn.addEventListener('click', handleShare);
-  }
+  els.shareBtn.hidden = false;
+  els.shareBtn.addEventListener('click', handleShare);
 }
 
 function setupPWAInstall() {
