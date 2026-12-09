@@ -204,6 +204,667 @@ function registerSW(options = {}) {
 	registerPromise = register();
 	return updateServiceWorker;
 }
+// node_modules/@capacitor/core/dist/index.js
+/*! Capacitor: https://capacitorjs.com/ - MIT License */
+var ExceptionCode;
+(function(ExceptionCode) {
+	/**
+	* API is not implemented.
+	*
+	* This usually means the API can't be used because it is not implemented for
+	* the current platform.
+	*/
+	ExceptionCode["Unimplemented"] = "UNIMPLEMENTED";
+	/**
+	* API is not available.
+	*
+	* This means the API can't be used right now because:
+	*   - it is currently missing a prerequisite, such as network connectivity
+	*   - it requires a particular platform or browser version
+	*/
+	ExceptionCode["Unavailable"] = "UNAVAILABLE";
+})(ExceptionCode || (ExceptionCode = {}));
+var CapacitorException = class extends Error {
+	constructor(message, code, data) {
+		super(message);
+		this.message = message;
+		this.code = code;
+		this.data = data;
+	}
+};
+var getPlatformId = (win) => {
+	var _a, _b;
+	if (win === null || win === void 0 ? void 0 : win.androidBridge) return "android";
+	else if ((_b = (_a = win === null || win === void 0 ? void 0 : win.webkit) === null || _a === void 0 ? void 0 : _a.messageHandlers) === null || _b === void 0 ? void 0 : _b.bridge) return "ios";
+	else return "web";
+};
+var createCapacitor = (win) => {
+	const capCustomPlatform = win.CapacitorCustomPlatform || null;
+	const cap = win.Capacitor || {};
+	const Plugins = cap.Plugins = cap.Plugins || {};
+	const getPlatform = () => {
+		return capCustomPlatform !== null ? capCustomPlatform.name : getPlatformId(win);
+	};
+	const isNativePlatform = () => getPlatform() !== "web";
+	const isPluginAvailable = (pluginName) => {
+		const plugin = registeredPlugins.get(pluginName);
+		if (plugin === null || plugin === void 0 ? void 0 : plugin.platforms.has(getPlatform())) return true;
+		if (getPluginHeader(pluginName)) return true;
+		return false;
+	};
+	const getPluginHeader = (pluginName) => {
+		var _a;
+		return (_a = cap.PluginHeaders) === null || _a === void 0 ? void 0 : _a.find((h) => h.name === pluginName);
+	};
+	const handleError = (err) => win.console.error(err);
+	const registeredPlugins = /* @__PURE__ */ new Map();
+	const registerPlugin = (pluginName, jsImplementations = {}) => {
+		const registeredPlugin = registeredPlugins.get(pluginName);
+		if (registeredPlugin) {
+			console.warn(`Capacitor plugin "${pluginName}" already registered. Cannot register plugins twice.`);
+			return registeredPlugin.proxy;
+		}
+		const platform = getPlatform();
+		const pluginHeader = getPluginHeader(pluginName);
+		let jsImplementation;
+		const loadPluginImplementation = async () => {
+			if (!jsImplementation && platform in jsImplementations) jsImplementation = typeof jsImplementations[platform] === "function" ? jsImplementation = await jsImplementations[platform]() : jsImplementation = jsImplementations[platform];
+			else if (capCustomPlatform !== null && !jsImplementation && "web" in jsImplementations) jsImplementation = typeof jsImplementations["web"] === "function" ? jsImplementation = await jsImplementations["web"]() : jsImplementation = jsImplementations["web"];
+			return jsImplementation;
+		};
+		const createPluginMethod = (impl, prop) => {
+			var _a, _b;
+			if (pluginHeader) {
+				const methodHeader = pluginHeader === null || pluginHeader === void 0 ? void 0 : pluginHeader.methods.find((m) => prop === m.name);
+				if (methodHeader) {
+					if (methodHeader.rtype === "promise") return (options) => cap.nativePromise(pluginName, prop.toString(), options);
+					else return (options, callback) => cap.nativeCallback(pluginName, prop.toString(), options, callback);
+				} else if (impl) return (_a = impl[prop]) === null || _a === void 0 ? void 0 : _a.bind(impl);
+			} else if (impl) return (_b = impl[prop]) === null || _b === void 0 ? void 0 : _b.bind(impl);
+			else throw new CapacitorException(`"${pluginName}" plugin is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+		};
+		const createPluginMethodWrapper = (prop) => {
+			let remove;
+			const wrapper = (...args) => {
+				const p = loadPluginImplementation().then((impl) => {
+					const fn = createPluginMethod(impl, prop);
+					if (fn) {
+						const p = fn(...args);
+						remove = p === null || p === void 0 ? void 0 : p.remove;
+						return p;
+					} else throw new CapacitorException(`"${pluginName}.${prop}()" is not implemented on ${platform}`, ExceptionCode.Unimplemented);
+				});
+				if (prop === "addListener") p.remove = async () => remove();
+				return p;
+			};
+			wrapper.toString = () => `${prop.toString()}() { [capacitor code] }`;
+			Object.defineProperty(wrapper, "name", {
+				value: prop,
+				writable: false,
+				configurable: false
+			});
+			return wrapper;
+		};
+		const addListener = createPluginMethodWrapper("addListener");
+		const removeListener = createPluginMethodWrapper("removeListener");
+		const addListenerNative = (eventName, callback) => {
+			const call = addListener({ eventName }, callback).then((callbackId) => callbackId);
+			const remove = async () => {
+				const callbackId = await call;
+				await removeListener({
+					eventName,
+					callbackId
+				});
+			};
+			const p = new Promise((resolve) => call.then(() => resolve({ remove })));
+			p.remove = async () => {
+				console.warn(`Using addListener() without 'await' is deprecated.`);
+				await remove();
+			};
+			return p;
+		};
+		const proxy = new Proxy({}, { get(_, prop) {
+			switch (prop) {
+				case "$$typeof": return;
+				case "toJSON": return () => ({});
+				case "addListener": return pluginHeader ? addListenerNative : addListener;
+				case "removeListener": return removeListener;
+				default: return createPluginMethodWrapper(prop);
+			}
+		} });
+		Plugins[pluginName] = proxy;
+		registeredPlugins.set(pluginName, {
+			name: pluginName,
+			proxy,
+			platforms: /* @__PURE__ */ new Set([...Object.keys(jsImplementations), ...pluginHeader ? [platform] : []])
+		});
+		return proxy;
+	};
+	if (!cap.convertFileSrc) cap.convertFileSrc = (filePath) => filePath;
+	cap.getPlatform = getPlatform;
+	cap.handleError = handleError;
+	cap.isNativePlatform = isNativePlatform;
+	cap.isPluginAvailable = isPluginAvailable;
+	cap.registerPlugin = registerPlugin;
+	cap.Exception = CapacitorException;
+	cap.DEBUG = !!cap.DEBUG;
+	cap.isLoggingEnabled = !!cap.isLoggingEnabled;
+	return cap;
+};
+var initCapacitorGlobal = (win) => win.Capacitor = createCapacitor(win);
+var Capacitor = /*#__PURE__*/ initCapacitorGlobal(typeof globalThis !== "undefined" ? globalThis : typeof self !== "undefined" ? self : typeof window !== "undefined" ? window : typeof global !== "undefined" ? global : {});
+var registerPlugin = Capacitor.registerPlugin;
+/**
+* Base class web plugins should extend.
+*/
+var WebPlugin = class {
+	constructor() {
+		this.listeners = {};
+		this.retainedEventArguments = {};
+		this.windowListeners = {};
+	}
+	addListener(eventName, listenerFunc) {
+		let firstListener = false;
+		if (!this.listeners[eventName]) {
+			this.listeners[eventName] = [];
+			firstListener = true;
+		}
+		this.listeners[eventName].push(listenerFunc);
+		const windowListener = this.windowListeners[eventName];
+		if (windowListener && !windowListener.registered) this.addWindowListener(windowListener);
+		if (firstListener) this.sendRetainedArgumentsForEvent(eventName);
+		const remove = async () => this.removeListener(eventName, listenerFunc);
+		return Promise.resolve({ remove });
+	}
+	async removeAllListeners() {
+		this.listeners = {};
+		for (const listener in this.windowListeners) this.removeWindowListener(this.windowListeners[listener]);
+		this.windowListeners = {};
+	}
+	notifyListeners(eventName, data, retainUntilConsumed) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) {
+			if (retainUntilConsumed) {
+				let args = this.retainedEventArguments[eventName];
+				if (!args) args = [];
+				args.push(data);
+				this.retainedEventArguments[eventName] = args;
+			}
+			return;
+		}
+		listeners.forEach((listener) => listener(data));
+	}
+	hasListeners(eventName) {
+		var _a;
+		return !!((_a = this.listeners[eventName]) === null || _a === void 0 ? void 0 : _a.length);
+	}
+	registerWindowListener(windowEventName, pluginEventName) {
+		this.windowListeners[pluginEventName] = {
+			registered: false,
+			windowEventName,
+			pluginEventName,
+			handler: (event) => {
+				this.notifyListeners(pluginEventName, event);
+			}
+		};
+	}
+	unimplemented(msg = "not implemented") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unimplemented);
+	}
+	unavailable(msg = "not available") {
+		return new Capacitor.Exception(msg, ExceptionCode.Unavailable);
+	}
+	async removeListener(eventName, listenerFunc) {
+		const listeners = this.listeners[eventName];
+		if (!listeners) return;
+		const index = listeners.indexOf(listenerFunc);
+		if (index !== -1) this.listeners[eventName].splice(index, 1);
+		if (!this.listeners[eventName].length) this.removeWindowListener(this.windowListeners[eventName]);
+	}
+	addWindowListener(handle) {
+		window.addEventListener(handle.windowEventName, handle.handler);
+		handle.registered = true;
+	}
+	removeWindowListener(handle) {
+		if (!handle) return;
+		window.removeEventListener(handle.windowEventName, handle.handler);
+		handle.registered = false;
+	}
+	sendRetainedArgumentsForEvent(eventName) {
+		const args = this.retainedEventArguments[eventName];
+		if (!args) return;
+		delete this.retainedEventArguments[eventName];
+		args.forEach((arg) => {
+			this.notifyListeners(eventName, arg);
+		});
+	}
+};
+/******** END WEB VIEW PLUGIN ********/
+/******** COOKIES PLUGIN ********/
+/**
+* Safely web encode a string value (inspired by js-cookie)
+* @param str The string value to encode
+*/
+var encode = (str) => encodeURIComponent(str).replace(/%(2[346B]|5E|60|7C)/g, decodeURIComponent).replace(/[()]/g, escape);
+/**
+* Safely web decode a string value (inspired by js-cookie)
+* @param str The string value to decode
+*/
+var decode = (str) => str.replace(/(%[\dA-F]{2})+/gi, decodeURIComponent);
+var CapacitorCookiesPluginWeb = class extends WebPlugin {
+	async getCookies() {
+		const cookies = document.cookie;
+		const cookieMap = {};
+		cookies.split(";").forEach((cookie) => {
+			if (cookie.length <= 0) return;
+			let [key, value] = cookie.replace(/=/, "CAP_COOKIE").split("CAP_COOKIE");
+			key = decode(key).trim();
+			value = decode(value).trim();
+			cookieMap[key] = value;
+		});
+		return cookieMap;
+	}
+	async setCookie(options) {
+		try {
+			const encodedKey = encode(options.key);
+			const encodedValue = encode(options.value);
+			const expires = options.expires ? `; expires=${options.expires.replace("expires=", "")}` : "";
+			const path = (options.path || "/").replace("path=", "");
+			const domain = options.url != null && options.url.length > 0 ? `domain=${options.url}` : "";
+			document.cookie = `${encodedKey}=${encodedValue || ""}${expires}; path=${path}; ${domain};`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async deleteCookie(options) {
+		try {
+			document.cookie = `${options.key}=; Max-Age=0`;
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearCookies() {
+		try {
+			const cookies = document.cookie.split(";") || [];
+			for (const cookie of cookies) document.cookie = cookie.replace(/^ +/, "").replace(/=.*/, `=;expires=${(/* @__PURE__ */ new Date()).toUTCString()};path=/`);
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+	async clearAllCookies() {
+		try {
+			await this.clearCookies();
+		} catch (error) {
+			return Promise.reject(error);
+		}
+	}
+};
+registerPlugin("CapacitorCookies", { web: () => new CapacitorCookiesPluginWeb() });
+/**
+* Read in a Blob value and return it as a base64 string
+* @param blob The blob value to convert to a base64 string
+*/
+var readBlobAsBase64 = async (blob) => new Promise((resolve, reject) => {
+	const reader = new FileReader();
+	reader.onload = () => {
+		const base64String = reader.result;
+		resolve(base64String.indexOf(",") >= 0 ? base64String.split(",")[1] : base64String);
+	};
+	reader.onerror = (error) => reject(error);
+	reader.readAsDataURL(blob);
+});
+/**
+* Normalize an HttpHeaders map by lowercasing all of the values
+* @param headers The HttpHeaders object to normalize
+*/
+var normalizeHttpHeaders = (headers = {}) => {
+	const originalKeys = Object.keys(headers);
+	return Object.keys(headers).map((k) => k.toLocaleLowerCase()).reduce((acc, key, index) => {
+		acc[key] = headers[originalKeys[index]];
+		return acc;
+	}, {});
+};
+/**
+* Builds a string of url parameters that
+* @param params A map of url parameters
+* @param shouldEncode true if you should encodeURIComponent() the values (true by default)
+*/
+var buildUrlParams = (params, shouldEncode = true) => {
+	if (!params) return null;
+	return Object.entries(params).reduce((accumulator, entry) => {
+		const [key, value] = entry;
+		let encodedValue;
+		let item;
+		if (Array.isArray(value)) {
+			item = "";
+			value.forEach((str) => {
+				encodedValue = shouldEncode ? encodeURIComponent(str) : str;
+				item += `${key}=${encodedValue}&`;
+			});
+			item.slice(0, -1);
+		} else {
+			encodedValue = shouldEncode ? encodeURIComponent(value) : value;
+			item = `${key}=${encodedValue}`;
+		}
+		return `${accumulator}&${item}`;
+	}, "").substr(1);
+};
+/**
+* Build the RequestInit object based on the options passed into the initial request
+* @param options The Http plugin options
+* @param extra Any extra RequestInit values
+*/
+var buildRequestInit = (options, extra = {}) => {
+	const output = Object.assign({
+		method: options.method || "GET",
+		headers: options.headers
+	}, extra);
+	const type = normalizeHttpHeaders(options.headers)["content-type"] || "";
+	if (typeof options.data === "string") output.body = options.data;
+	else if (type.includes("application/x-www-form-urlencoded")) {
+		const params = new URLSearchParams();
+		for (const [key, value] of Object.entries(options.data || {})) params.set(key, value);
+		output.body = params.toString();
+	} else if (type.includes("multipart/form-data") || options.data instanceof FormData) {
+		const form = new FormData();
+		if (options.data instanceof FormData) options.data.forEach((value, key) => {
+			form.append(key, value);
+		});
+		else for (const key of Object.keys(options.data)) form.append(key, options.data[key]);
+		output.body = form;
+		const headers = new Headers(output.headers);
+		headers.delete("content-type");
+		output.headers = headers;
+	} else if (type.includes("application/json") || typeof options.data === "object") output.body = JSON.stringify(options.data);
+	return output;
+};
+var CapacitorHttpPluginWeb = class extends WebPlugin {
+	/**
+	* Perform an Http request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async request(options) {
+		const requestInit = buildRequestInit(options, options.webFetchExtra);
+		const urlParams = buildUrlParams(options.params, options.shouldEncodeUrlParams);
+		const url = urlParams ? `${options.url}?${urlParams}` : options.url;
+		const response = await fetch(url, requestInit);
+		const contentType = response.headers.get("content-type") || "";
+		let { responseType = "text" } = response.ok ? options : {};
+		if (contentType.includes("application/json")) responseType = "json";
+		let data;
+		let blob;
+		switch (responseType) {
+			case "arraybuffer":
+			case "blob":
+				blob = await response.blob();
+				data = await readBlobAsBase64(blob);
+				break;
+			case "json":
+				data = await response.json();
+				break;
+			default: data = await response.text();
+		}
+		const headers = {};
+		response.headers.forEach((value, key) => {
+			headers[key] = value;
+		});
+		return {
+			data,
+			headers,
+			status: response.status,
+			url: response.url
+		};
+	}
+	/**
+	* Perform an Http GET request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async get(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "GET" }));
+	}
+	/**
+	* Perform an Http POST request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async post(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "POST" }));
+	}
+	/**
+	* Perform an Http PUT request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async put(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PUT" }));
+	}
+	/**
+	* Perform an Http PATCH request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async patch(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "PATCH" }));
+	}
+	/**
+	* Perform an Http DELETE request given a set of options
+	* @param options Options to build the HTTP request
+	*/
+	async delete(options) {
+		return this.request(Object.assign(Object.assign({}, options), { method: "DELETE" }));
+	}
+};
+registerPlugin("CapacitorHttp", { web: () => new CapacitorHttpPluginWeb() });
+/******** END HTTP PLUGIN ********/
+/******** SYSTEM BARS PLUGIN ********/
+/**
+* Available status bar styles.
+*/
+var SystemBarsStyle;
+(function(SystemBarsStyle) {
+	/**
+	* Light system bar content on a dark background.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Dark"] = "DARK";
+	/**
+	* For dark system bar content on a light background.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Light"] = "LIGHT";
+	/**
+	* The style is based on the device appearance or the underlying content.
+	* If the device is using Dark mode, the system bars content will be light.
+	* If the device is using Light mode, the system bars content will be dark.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarsStyle["Default"] = "DEFAULT";
+})(SystemBarsStyle || (SystemBarsStyle = {}));
+/**
+* Available system bar types.
+*/
+var SystemBarType;
+(function(SystemBarType) {
+	/**
+	* The top status bar on both Android and iOS.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarType["StatusBar"] = "StatusBar";
+	/**
+	* The navigation bar (or gesture bar on iOS) on both Android and iOS.
+	*
+	* @since 8.0.0
+	*/
+	SystemBarType["NavigationBar"] = "NavigationBar";
+})(SystemBarType || (SystemBarType = {}));
+var SystemBarsPluginWeb = class extends WebPlugin {
+	async setStyle() {
+		this.unavailable("not available for web");
+	}
+	async setAnimation() {
+		this.unavailable("not available for web");
+	}
+	async show() {
+		this.unavailable("not available for web");
+	}
+	async hide() {
+		this.unavailable("not available for web");
+	}
+};
+registerPlugin("SystemBars", { web: () => new SystemBarsPluginWeb() });
+// node_modules/@capacitor/synapse/dist/synapse.mjs
+function s(t) {
+	t.CapacitorUtils.Synapse = new Proxy({}, { get(e, n) {
+		return new Proxy({}, { get(w, o) {
+			return (c, p, r) => {
+				const i = t.Capacitor.Plugins[n];
+				if (i === void 0) {
+					r(/* @__PURE__ */ new Error(`Capacitor plugin ${n} not found`));
+					return;
+				}
+				if (typeof i[o] != "function") {
+					r(/* @__PURE__ */ new Error(`Method ${o} not found in Capacitor plugin ${n}`));
+					return;
+				}
+				(async () => {
+					try {
+						p(await i[o](c));
+					} catch (a) {
+						r(a);
+					}
+				})();
+			};
+		} });
+	} });
+}
+function u(t) {
+	t.CapacitorUtils.Synapse = new Proxy({}, { get(e, n) {
+		return t.cordova.plugins[n];
+	} });
+}
+function f(t = !1) {
+	typeof window > "u" || (window.CapacitorUtils = window.CapacitorUtils || {}, window.Capacitor !== void 0 && !t ? s(window) : window.cordova !== void 0 && u(window));
+}
+// node_modules/@capacitor/filesystem/dist/esm/definitions.js
+var Directory;
+(function(Directory) {
+	/**
+	* The Documents directory.
+	* On iOS it's the app's documents directory.
+	* Use this directory to store user-generated content.
+	* On Android it's the Public Documents folder, so it's accessible from other apps.
+	* It's not accessible on Android 10 unless the app enables legacy External Storage
+	* by adding `android:requestLegacyExternalStorage="true"` in the `application` tag
+	* in the `AndroidManifest.xml`.
+	* On Android 11 or newer the app can only access the files/folders the app created.
+	*
+	* @since 1.0.0
+	*/
+	Directory["Documents"] = "DOCUMENTS";
+	/**
+	* The Data directory.
+	* On iOS it will use the Documents directory.
+	* On Android it's the directory holding application files.
+	* Files will be deleted when the application is uninstalled.
+	*
+	* @since 1.0.0
+	*/
+	Directory["Data"] = "DATA";
+	/**
+	* The Library directory.
+	* On iOS it will use the Library directory.
+	* On Android it's the directory holding application files.
+	* Files will be deleted when the application is uninstalled.
+	*
+	* @since 1.1.0
+	*/
+	Directory["Library"] = "LIBRARY";
+	/**
+	* The Cache directory.
+	* Can be deleted in cases of low memory, so use this directory to write app-specific files.
+	* that your app can re-create easily.
+	*
+	* @since 1.0.0
+	*/
+	Directory["Cache"] = "CACHE";
+	/**
+	* The external directory.
+	* On iOS it will use the Documents directory.
+	* On Android it's the directory on the primary shared/external
+	* storage device where the application can place persistent files it owns.
+	* These files are internal to the applications, and not typically visible
+	* to the user as media.
+	* Files will be deleted when the application is uninstalled.
+	*
+	* @since 1.0.0
+	*/
+	Directory["External"] = "EXTERNAL";
+	/**
+	* The external storage directory.
+	* On iOS it will use the Documents directory.
+	* On Android it's the primary shared/external storage directory.
+	* It's not accessible on Android 10 unless the app enables legacy External Storage
+	* by adding `android:requestLegacyExternalStorage="true"` in the `application` tag
+	* in the `AndroidManifest.xml`.
+	* It's not accessible on Android 11 or newer.
+	*
+	* @since 1.0.0
+	*/
+	Directory["ExternalStorage"] = "EXTERNAL_STORAGE";
+	/**
+	* The external cache directory.
+	* On iOS it will use the Documents directory.
+	* On Android it's the primary shared/external cache.
+	*
+	* @since 7.1.0
+	*/
+	Directory["ExternalCache"] = "EXTERNAL_CACHE";
+	/**
+	* The Library directory without cloud backup. Used in iOS.
+	* On Android it's the directory holding application files.
+	*
+	* @since 7.1.0
+	*/
+	Directory["LibraryNoCloud"] = "LIBRARY_NO_CLOUD";
+	/**
+	* A temporary directory for iOS.
+	* On Android it's the directory holding the application cache.
+	*
+	* @since 7.1.0
+	*/
+	Directory["Temporary"] = "TEMPORARY";
+})(Directory || (Directory = {}));
+var Encoding;
+(function(Encoding) {
+	/**
+	* Eight-bit UCS Transformation Format
+	*
+	* @since 1.0.0
+	*/
+	Encoding["UTF8"] = "utf8";
+	/**
+	* Seven-bit ASCII, a.k.a. ISO646-US, a.k.a. the Basic Latin block of the
+	* Unicode character set
+	* This encoding is only supported on Android.
+	*
+	* @since 1.0.0
+	*/
+	Encoding["ASCII"] = "ascii";
+	/**
+	* Sixteen-bit UCS Transformation Format, byte order identified by an
+	* optional byte-order mark
+	* This encoding is only supported on Android.
+	*
+	* @since 1.0.0
+	*/
+	Encoding["UTF16"] = "utf16";
+})(Encoding || (Encoding = {}));
+// node_modules/@capacitor/filesystem/dist/esm/index.js
+var Filesystem = registerPlugin("Filesystem", { web: () => __vitePreload(() => import("./web-Ck39_qN5.js").then((m) => new m.FilesystemWeb()), []) });
+f();
+// node_modules/@capacitor/share/dist/esm/index.js
+var Share = registerPlugin("Share", { web: () => __vitePreload(() => import("./web-BYXQAQkB.js").then((m) => new m.ShareWeb()), []) });
 // app.js
 var DEFAULT_CODE = "";
 var COLOR_PRESETS = [
@@ -386,6 +1047,30 @@ var LANGUAGE_META = {
 		color: "#8B949E"
 	}
 };
+var LANGUAGE_DEFAULT_FILES = {
+	html: "index.html",
+	css: "style.css",
+	javascript: "script.js",
+	typescript: "app.ts",
+	python: "main.py",
+	java: "Main.java",
+	json: "package.json",
+	bash: "script.sh",
+	sql: "query.sql",
+	go: "main.go",
+	rust: "main.rs",
+	c: "main.c",
+	cpp: "main.cpp",
+	csharp: "Program.cs",
+	php: "index.php",
+	ruby: "main.rb",
+	swift: "main.swift",
+	kotlin: "Main.kt",
+	dart: "main.dart",
+	yaml: "config.yaml",
+	markdown: "README.md",
+	plaintext: "notes.txt"
+};
 var EXTENSION_MAP = {
 	css: "css",
 	js: "javascript",
@@ -456,6 +1141,7 @@ var els = {
 	transparentBgInput: document.getElementById("transparentBgInput"),
 	downloadBtn: document.getElementById("downloadBtn"),
 	shareBtn: document.getElementById("shareBtn"),
+	exportStatus: document.getElementById("exportStatus"),
 	exportError: document.getElementById("exportError"),
 	snapshotExportFrame: document.getElementById("snapshotExportFrame"),
 	snapshotNode: document.getElementById("snapshotNode"),
@@ -477,12 +1163,29 @@ var els = {
 	offlineToast: document.getElementById("offlineToast"),
 	studioLayout: document.getElementById("studioLayout"),
 	mobileTabButtons: Array.from(document.querySelectorAll(".mobile-tab-btn")),
-	presetKeys: Array.from(document.querySelectorAll(".preset-key"))
+	presetKeys: Array.from(document.querySelectorAll(".preset-key")),
+	resetFontSizeBtn: document.getElementById("resetFontSizeBtn"),
+	resetWindowBgBtn: document.getElementById("resetWindowBgBtn"),
+	resetTitleBarBgBtn: document.getElementById("resetTitleBarBgBtn"),
+	folderSelectWrap: document.querySelector(".folder-select-wrap"),
+	folderPathInput: document.getElementById("folderPathInput"),
+	selectFolderBtn: document.getElementById("selectFolderBtn"),
+	resetFolderBtn: document.getElementById("resetFolderBtn"),
+	folderPresetMenu: document.getElementById("folderPresetMenu"),
+	folderPresetButtons: Array.from(document.querySelectorAll("[data-folder-preset]")),
+	resetCodeBtn: document.getElementById("resetCodeBtn"),
+	snapWidthInput: document.getElementById("snapWidthInput"),
+	resetSnapSizeBtn: document.getElementById("resetSnapSizeBtn")
 };
 var THEME_STORAGE_KEY = "code-snapshot-studio-theme";
+var FOLDER_PATH_STORAGE_KEY = "codesnap-save-folder-path";
+var FOLDER_DB_NAME = "codesnap-storage";
+var FOLDER_DB_STORE = "handles";
+var FOLDER_HANDLE_KEY = "export-directory";
 var customSelectSyncMap = /* @__PURE__ */ new WeakMap();
 var closeHandlers = [];
 var isExporting = false;
+var exportStatusTimer = null;
 function createChevronSvg(className) {
 	const svgNS = "http://www.w3.org/2000/svg";
 	const svg = document.createElementNS(svgNS, "svg");
@@ -915,6 +1618,7 @@ function enhanceColorPicker({ controlEl, triggerEl, inputEl, hexLabelEl, swatchE
 	});
 	closeHandlers.push(close);
 	renderUI(true);
+	return { setHex };
 }
 function detectLanguageFromFilename(rawFilename) {
 	const trimmed = (rawFilename || "").trim();
@@ -1209,6 +1913,23 @@ function applyAppearance() {
 	els.snapshotTitleBar.classList.toggle("snapshot-title-bar--empty", !showControls && !showFilename);
 	els.snapshotNode.classList.toggle("is-wrapped", wrapLines);
 	if (els.snapshotExportFrame) els.snapshotExportFrame.classList.toggle("is-wrapped", wrapLines);
+	const snapWidthVal = els.snapWidthInput ? els.snapWidthInput.value.trim().toLowerCase() : "";
+	if (snapWidthVal === "auto") {
+		els.snapshotNode.style.width = "max-content";
+		els.snapshotNode.style.minWidth = "100%";
+		els.snapshotNode.style.maxWidth = "none";
+	} else if (snapWidthVal === "") {
+		els.snapshotNode.style.width = "200px";
+		els.snapshotNode.style.minWidth = "200px";
+		els.snapshotNode.style.maxWidth = "200px";
+	} else {
+		let formattedWidth = snapWidthVal;
+		if (/^\d+$/.test(snapWidthVal)) formattedWidth = `${Math.max(200, Number(snapWidthVal))}px`;
+		else if (/^\d+px$/i.test(snapWidthVal)) formattedWidth = `${Math.max(200, parseInt(snapWidthVal, 10))}px`;
+		els.snapshotNode.style.width = formattedWidth;
+		els.snapshotNode.style.minWidth = formattedWidth;
+		els.snapshotNode.style.maxWidth = formattedWidth;
+	}
 }
 function syncPresetKeysState() {
 	const currentName = els.filenameInput.value.trim();
@@ -1272,7 +1993,7 @@ function getMaxPixelRatio(targetEl) {
 	const safeMax = Math.max(2, Math.floor(15e3 / maxDim));
 	return Math.min(desired, safeMax);
 }
-async function captureSnapshot(targetEl, methodName, options = {}) {
+async function captureSnapshot(targetEl, methodName, options = {}, onExportLayoutReady = null) {
 	if (!window.htmlToImage || typeof window.htmlToImage[methodName] !== "function") throw new Error("The image export library (html-to-image) did not load. Please check your connection and reload.");
 	const resolved = getResolvedLanguage();
 	const forceInlineIcon = Boolean(options.skipFonts);
@@ -1280,6 +2001,7 @@ async function captureSnapshot(targetEl, methodName, options = {}) {
 	const prevScrollLeft = els.snapshotCodeWrap.scrollLeft;
 	els.snapshotCodeWrap.scrollLeft = 0;
 	if (forceInlineIcon) renderLanguageIcon(resolved.lang, true);
+	if (typeof onExportLayoutReady === "function") onExportLayoutReady();
 	try {
 		return await window.htmlToImage[methodName](targetEl, options);
 	} catch {
@@ -1347,9 +2069,30 @@ function sanitizeSvgForTransparentExport(svgXml) {
 	}
 	return new XMLSerializer().serializeToString(svgEl);
 }
-function loadSvgAsImage(svgXml) {
+function loadSvgAsImage(svgXml, useDataUrl = false) {
 	return new Promise((resolve, reject) => {
 		const svgBlob = new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" });
+		const loadSrc = (src, revokeAfterLoad = false) => {
+			const img = new Image();
+			img.decoding = "async";
+			img.onload = () => {
+				img.onload = null;
+				img.onerror = null;
+				if (revokeAfterLoad) URL.revokeObjectURL(src);
+				resolve(img);
+			};
+			img.onerror = () => {
+				img.onload = null;
+				img.onerror = null;
+				if (revokeAfterLoad) URL.revokeObjectURL(src);
+				reject(/* @__PURE__ */ new Error("Could not rasterize snapshot SVG."));
+			};
+			img.src = src;
+		};
+		if (!useDataUrl && typeof URL.createObjectURL === "function") {
+			loadSrc(URL.createObjectURL(svgBlob), true);
+			return;
+		}
 		const reader = new FileReader();
 		reader.onerror = () => {
 			reject(/* @__PURE__ */ new Error("Could not read snapshot SVG for rasterization."));
@@ -1360,19 +2103,7 @@ function loadSvgAsImage(svgXml) {
 				reject(/* @__PURE__ */ new Error("Could not rasterize snapshot SVG."));
 				return;
 			}
-			const img = new Image();
-			img.decoding = "async";
-			img.onload = () => {
-				img.onload = null;
-				img.onerror = null;
-				resolve(img);
-			};
-			img.onerror = () => {
-				img.onload = null;
-				img.onerror = null;
-				reject(/* @__PURE__ */ new Error("Could not rasterize snapshot SVG."));
-			};
-			img.src = dataUrl;
+			loadSrc(dataUrl, false);
 		};
 		reader.readAsDataURL(svgBlob);
 	});
@@ -1423,24 +2154,175 @@ async function verifyPngBlobHeader(blob) {
 	for (let i = 0; i < pngSig.length; i += 1) if (bytes[i] !== pngSig[i]) throw new Error("Exported file failed PNG signature verification.");
 	if (bytes[25] !== 6) throw new Error("Exported PNG does not contain an RGBA alpha channel.");
 }
-async function buildPngBlob() {
-	const transparentBg = els.transparentBgInput.checked;
-	const target = els.snapshotExportFrame || els.snapshotNode;
-	const rect = target.getBoundingClientRect();
-	const windowRect = els.snapshotNode.getBoundingClientRect();
-	const pixelRatio = getMaxPixelRatio(target);
-	const rawSvgXml = dataUriToSvgString(await captureSnapshot(target, "toSvg", {
-		cacheBust: true,
-		skipFonts: true,
-		backgroundColor: void 0,
-		style: transparentBg ? {
-			background: "transparent",
-			backgroundColor: "transparent",
-			backgroundImage: "none",
-			colorScheme: "normal"
-		} : void 0
-	}));
-	const img = await loadSvgAsImage(transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml);
+function isNativeApp() {
+	try {
+		return Boolean(Capacitor && typeof Capacitor.isNativePlatform === "function" && Capacitor.isNativePlatform());
+	} catch {
+		return false;
+	}
+}
+function getDefaultFolderPath() {
+	return isNativeApp() ? "Documents/CodeSnap" : "Downloads";
+}
+function normalizeFolderPath(rawPath) {
+	const cleaned = String(rawPath || "").replace(/\\/g, "/").replace(/^Folder:\s*/i, "").trim();
+	if (!cleaned) return "";
+	return cleaned.split("/").map((seg) => seg.trim()).filter((seg) => seg && seg !== "." && seg !== "..").map((seg) => seg.replace(/[<>:"|?*\x00-\x1F]/g, "_")).join("/");
+}
+function clearExportMessages() {
+	if (exportStatusTimer) {
+		clearTimeout(exportStatusTimer);
+		exportStatusTimer = null;
+	}
+	if (els.exportError) {
+		els.exportError.hidden = true;
+		els.exportError.textContent = "";
+	}
+	if (els.exportStatus) {
+		els.exportStatus.hidden = true;
+		els.exportStatus.textContent = "";
+	}
+}
+function showExportStatus(message, durationMs = 5e3) {
+	if (exportStatusTimer) {
+		clearTimeout(exportStatusTimer);
+		exportStatusTimer = null;
+	}
+	if (els.exportError) {
+		els.exportError.hidden = true;
+		els.exportError.textContent = "";
+	}
+	if (!els.exportStatus) return;
+	els.exportStatus.textContent = message;
+	els.exportStatus.hidden = false;
+	if (durationMs > 0) exportStatusTimer = setTimeout(() => {
+		if (els.exportStatus) {
+			els.exportStatus.hidden = true;
+			els.exportStatus.textContent = "";
+		}
+		exportStatusTimer = null;
+	}, durationMs);
+}
+function showExportError(message) {
+	if (exportStatusTimer) {
+		clearTimeout(exportStatusTimer);
+		exportStatusTimer = null;
+	}
+	if (els.exportStatus) {
+		els.exportStatus.hidden = true;
+		els.exportStatus.textContent = "";
+	}
+	if (!els.exportError) return;
+	els.exportError.textContent = message;
+	els.exportError.hidden = false;
+}
+function saveFolderPathToStorage(pathValue) {
+	try {
+		if (pathValue) localStorage.setItem(FOLDER_PATH_STORAGE_KEY, pathValue);
+		else localStorage.removeItem(FOLDER_PATH_STORAGE_KEY);
+	} catch {}
+}
+function loadFolderPathFromStorage() {
+	try {
+		return localStorage.getItem(FOLDER_PATH_STORAGE_KEY) || "";
+	} catch {
+		return "";
+	}
+}
+function openFolderDb() {
+	return new Promise((resolve, reject) => {
+		if (typeof indexedDB === "undefined") {
+			reject(/* @__PURE__ */ new Error("IndexedDB unavailable"));
+			return;
+		}
+		const request = indexedDB.open(FOLDER_DB_NAME, 1);
+		request.onupgradeneeded = () => {
+			const db = request.result;
+			if (!db.objectStoreNames.contains(FOLDER_DB_STORE)) db.createObjectStore(FOLDER_DB_STORE);
+		};
+		request.onsuccess = () => resolve(request.result);
+		request.onerror = () => reject(request.error || /* @__PURE__ */ new Error("Failed to open IndexedDB"));
+	});
+}
+async function saveDirectoryHandleToDb(handle) {
+	try {
+		const db = await openFolderDb();
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(FOLDER_DB_STORE, "readwrite");
+			tx.objectStore(FOLDER_DB_STORE).put(handle, FOLDER_HANDLE_KEY);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch {}
+}
+async function loadDirectoryHandleFromDb() {
+	try {
+		const db = await openFolderDb();
+		const handle = await new Promise((resolve, reject) => {
+			const req = db.transaction(FOLDER_DB_STORE, "readonly").objectStore(FOLDER_DB_STORE).get(FOLDER_HANDLE_KEY);
+			req.onsuccess = () => resolve(req.result || null);
+			req.onerror = () => reject(req.error);
+		});
+		db.close();
+		return handle;
+	} catch {
+		return null;
+	}
+}
+async function clearDirectoryHandleFromDb() {
+	try {
+		const db = await openFolderDb();
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(FOLDER_DB_STORE, "readwrite");
+			tx.objectStore(FOLDER_DB_STORE).delete(FOLDER_HANDLE_KEY);
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+		db.close();
+	} catch {}
+}
+function blobToBase64(blob) {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onerror = () => reject(/* @__PURE__ */ new Error("Could not encode file for saving."));
+		reader.onload = () => {
+			const result = typeof reader.result === "string" ? reader.result : "";
+			const commaIdx = result.indexOf(",");
+			resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+		};
+		reader.readAsDataURL(blob);
+	});
+}
+function convertImageBlobToPng(blob) {
+	return new Promise((resolve, reject) => {
+		const objectUrl = URL.createObjectURL(blob);
+		const img = new Image();
+		img.onload = async () => {
+			URL.revokeObjectURL(objectUrl);
+			try {
+				const canvas = document.createElement("canvas");
+				canvas.width = Math.max(1, img.naturalWidth || img.width);
+				canvas.height = Math.max(1, img.naturalHeight || img.height);
+				const ctx = canvas.getContext("2d");
+				if (!ctx) {
+					reject(/* @__PURE__ */ new Error("Could not initialize canvas for clipboard conversion."));
+					return;
+				}
+				ctx.drawImage(img, 0, 0);
+				resolve(await canvasToPngBlob(canvas));
+			} catch (err) {
+				reject(err);
+			}
+		};
+		img.onerror = () => {
+			URL.revokeObjectURL(objectUrl);
+			reject(/* @__PURE__ */ new Error("Could not convert image for clipboard."));
+		};
+		img.src = objectUrl;
+	});
+}
+function rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg) {
 	const baseWidth = Math.max(1, img.naturalWidth || Math.ceil(rect.width));
 	const baseHeight = Math.max(1, img.naturalHeight || Math.ceil(rect.height));
 	const maxCanvasDim = 16384;
@@ -1462,17 +2344,148 @@ async function buildPngBlob() {
 		ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 	}
 	ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
-	if (transparentBg) verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+	return {
+		outputCanvas,
+		ctx,
+		canvasWidth,
+		canvasHeight
+	};
+}
+async function buildPngBlob() {
+	const transparentBg = els.transparentBgInput.checked;
+	const target = els.snapshotExportFrame || els.snapshotNode;
+	let rect = target.getBoundingClientRect();
+	let windowRect = els.snapshotNode.getBoundingClientRect();
+	let pixelRatio = getMaxPixelRatio(target);
+	const rawSvgXml = dataUriToSvgString(await captureSnapshot(target, "toSvg", {
+		cacheBust: true,
+		skipFonts: true,
+		backgroundColor: void 0,
+		style: transparentBg ? {
+			background: "transparent",
+			backgroundColor: "transparent",
+			backgroundImage: "none",
+			colorScheme: "normal"
+		} : void 0
+	}, () => {
+		rect = target.getBoundingClientRect();
+		windowRect = els.snapshotNode.getBoundingClientRect();
+		pixelRatio = getMaxPixelRatio(target);
+	}));
+	const cleanSvgXml = transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml;
+	let img = await loadSvgAsImage(cleanSvgXml, false);
+	let { outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg);
+	if (transparentBg) try {
+		verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+	} catch (err) {
+		if (err && err.name === "SecurityError") {
+			img = await loadSvgAsImage(cleanSvgXml, true);
+			({outputCanvas, ctx, canvasWidth, canvasHeight} = rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg));
+			verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+		} else throw err;
+	}
 	const pngBlob = await canvasToPngBlob(outputCanvas);
 	if (transparentBg) await verifyPngBlobHeader(pngBlob);
 	return pngBlob;
 }
+var selectedDirectoryHandle = null;
+async function ensureDirectoryPermission(dirHandle) {
+	if (!dirHandle) return false;
+	try {
+		if (typeof dirHandle.queryPermission === "function") {
+			if (await dirHandle.queryPermission({ mode: "readwrite" }) === "granted") return true;
+		}
+		if (typeof dirHandle.requestPermission === "function") return await dirHandle.requestPermission({ mode: "readwrite" }) === "granted";
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function saveFileNative(blob, filename) {
+	const base64Data = await blobToBase64(blob);
+	const normalized = normalizeFolderPath(els.folderPathInput ? els.folderPathInput.value : "") || "Documents/CodeSnap";
+	const segments = normalized.split("/");
+	const firstLower = (segments[0] || "").toLowerCase();
+	const restPath = segments.slice(1).join("/");
+	const tryWrite = async (directory, relPath, displayPrefix) => {
+		await Filesystem.writeFile({
+			path: relPath,
+			data: base64Data,
+			directory,
+			recursive: true
+		});
+		return displayPrefix ? `${displayPrefix}/${relPath}` : relPath;
+	};
+	if (firstLower === "download" || firstLower === "downloads") {
+		const extPath = restPath ? `Download/${restPath}/${filename}` : `Download/${filename}`;
+		try {
+			return await tryWrite(Directory.ExternalStorage, extPath, "");
+		} catch {
+			const fallbackPath = restPath ? `CodeSnap/${restPath}/${filename}` : `CodeSnap/${filename}`;
+			return await tryWrite(Directory.Documents, fallbackPath, "Documents");
+		}
+	}
+	if (firstLower === "pictures" || firstLower === "dcim") {
+		const rootFolder = firstLower === "dcim" ? "DCIM" : "Pictures";
+		const extPath = restPath ? `${rootFolder}/${restPath}/${filename}` : `${rootFolder}/${filename}`;
+		try {
+			return await tryWrite(Directory.ExternalStorage, extPath, "");
+		} catch {
+			const fallbackPath = restPath ? `CodeSnap/${restPath}/${filename}` : `CodeSnap/${filename}`;
+			return await tryWrite(Directory.Documents, fallbackPath, "Documents");
+		}
+	}
+	if (firstLower === "documents") {
+		const docPath = restPath ? `${restPath}/${filename}` : filename;
+		return await tryWrite(Directory.Documents, docPath, "Documents");
+	}
+	const customDocPath = `${normalized}/${filename}`;
+	return await tryWrite(Directory.Documents, customDocPath, "Documents");
+}
+async function saveSnapshotFile(blobOrDataUrl, filename) {
+	let blob = blobOrDataUrl;
+	if (!(blob instanceof Blob)) blob = await (await fetch(blobOrDataUrl)).blob();
+	if (isNativeApp()) return {
+		mode: "native",
+		location: await saveFileNative(blob, filename)
+	};
+	if (selectedDirectoryHandle) try {
+		if (await ensureDirectoryPermission(selectedDirectoryHandle)) {
+			let targetDir = selectedDirectoryHandle;
+			const normalizedInput = normalizeFolderPath(els.folderPathInput ? els.folderPathInput.value : "");
+			const inputSegments = normalizedInput ? normalizedInput.split("/") : [];
+			let displayPath = selectedDirectoryHandle.name;
+			if (inputSegments.length > 1 && inputSegments[0] === selectedDirectoryHandle.name) {
+				for (const sub of inputSegments.slice(1)) targetDir = await targetDir.getDirectoryHandle(sub, { create: true });
+				displayPath = inputSegments.join("/");
+			}
+			const writable = await (await targetDir.getFileHandle(filename, { create: true })).createWritable();
+			await writable.write(blob);
+			await writable.close();
+			return {
+				mode: "directory",
+				location: `${displayPath}/${filename}`
+			};
+		}
+	} catch (err) {
+		if (err && err.name === "AbortError") return {
+			mode: "aborted",
+			location: ""
+		};
+		console.warn("Directory write failed, falling back to browser download", err);
+	}
+	triggerDownload(blob, filename);
+	return {
+		mode: "download",
+		location: filename
+	};
+}
 async function exportPng() {
-	triggerDownload(await buildPngBlob(), getExportFilename("png"));
+	return await saveSnapshotFile(await buildPngBlob(), getExportFilename("png"));
 }
 async function exportJpg() {
 	const target = els.snapshotExportFrame || els.snapshotNode;
-	triggerDownload(await captureSnapshot(target, "toJpeg", {
+	return await saveSnapshotFile(await captureSnapshot(target, "toJpeg", {
 		pixelRatio: getMaxPixelRatio(target),
 		quality: 1,
 		cacheBust: true,
@@ -1484,7 +2497,7 @@ async function exportSvg() {
 		cacheBust: true,
 		style: { boxShadow: "none" }
 	}));
-	triggerDownload(new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" }), getExportFilename("svg"));
+	return await saveSnapshotFile(new Blob([svgXml], { type: "image/svg+xml;charset=utf-8" }), getExportFilename("svg"));
 }
 async function buildSnapshotFileForShare(format) {
 	if (format === "png") {
@@ -1519,17 +2532,18 @@ async function handleDownload() {
 	els.downloadBtn.disabled = true;
 	if (els.shareBtn) els.shareBtn.disabled = true;
 	els.downloadBtn.textContent = "Preparing...";
-	els.exportError.hidden = true;
-	els.exportError.textContent = "";
+	clearExportMessages();
 	try {
-		if (format === "png") await exportPng();
-		else if (format === "jpg") await exportJpg();
-		else if (format === "svg") await exportSvg();
+		let result;
+		if (format === "png") result = await exportPng();
+		else if (format === "jpg") result = await exportJpg();
+		else if (format === "svg") result = await exportSvg();
 		else throw new Error(`Unsupported export format: ${format}`);
+		if (result && result.mode === "native") showExportStatus(`Saved to ${result.location}`);
+		else if (result && result.mode === "directory") showExportStatus(`Saved to ${result.location}`);
+		else if (result && result.mode === "download") showExportStatus(`Downloaded ${result.location}`);
 	} catch (err) {
-		const message = err instanceof Error && err.message ? err.message : "Could not generate snapshot. Please try again.";
-		els.exportError.textContent = message;
-		els.exportError.hidden = false;
+		showExportError(err instanceof Error && err.message ? err.message : "Could not generate snapshot. Please try again.");
 	} finally {
 		isExporting = false;
 		els.downloadBtn.disabled = false;
@@ -1538,37 +2552,73 @@ async function handleDownload() {
 	}
 }
 async function handleShare() {
-	if (isExporting || typeof navigator.share !== "function") return;
+	if (isExporting) return;
 	const format = els.exportFormatSelect.value;
 	isExporting = true;
 	els.downloadBtn.disabled = true;
 	if (els.shareBtn) {
 		els.shareBtn.disabled = true;
-		els.shareBtn.textContent = "Preparing...";
+		els.shareBtn.classList.add("is-loading");
 	}
-	els.exportError.hidden = true;
-	els.exportError.textContent = "";
+	clearExportMessages();
+	let file = null;
 	try {
-		const file = await buildSnapshotFileForShare(format);
-		if (typeof navigator.canShare === "function" && !navigator.canShare({ files: [file] })) {
-			triggerDownload(file, file.name);
+		file = await buildSnapshotFileForShare(format);
+		if (isNativeApp()) {
+			const base64Data = await blobToBase64(file);
+			await Filesystem.writeFile({
+				path: file.name,
+				data: base64Data,
+				directory: Directory.Cache
+			});
+			const uriResult = await Filesystem.getUri({
+				path: file.name,
+				directory: Directory.Cache
+			});
+			await Share.share({
+				title: file.name,
+				files: [uriResult.uri],
+				dialogTitle: "Share snapshot"
+			});
+			showExportStatus(`Shared ${file.name}`);
 			return;
 		}
-		await navigator.share({
-			files: [file],
-			title: file.name
-		});
+		if (typeof navigator.share === "function" && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+			await navigator.share({
+				files: [file],
+				title: file.name
+			});
+			showExportStatus(`Shared ${file.name}`);
+			return;
+		}
+		if (format === "svg" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") try {
+			const svgText = await file.text();
+			await navigator.clipboard.writeText(svgText);
+			showExportStatus("SVG code copied to clipboard");
+			return;
+		} catch {}
+		if ((format === "png" || format === "jpg") && navigator.clipboard && typeof navigator.clipboard.write === "function" && typeof window.ClipboardItem === "function") try {
+			const clipboardBlob = file.type === "image/png" ? file : await convertImageBlobToPng(file);
+			await navigator.clipboard.write([new window.ClipboardItem({ "image/png": clipboardBlob })]);
+			showExportStatus("Snapshot image copied to clipboard");
+			return;
+		} catch {}
+		const saved = await saveSnapshotFile(file, file.name);
+		if (saved && saved.mode === "directory") showExportStatus(`Share unavailable here — saved to ${saved.location}`);
+		else showExportStatus(`Share unavailable here — downloaded ${file.name}`);
 	} catch (err) {
-		if (err instanceof Error && err.name === "AbortError") return;
-		const message = err instanceof Error && err.message ? err.message : "Could not share snapshot. Please try downloading instead.";
-		els.exportError.textContent = message;
-		els.exportError.hidden = false;
+		const errMessage = err instanceof Error ? err.message : "";
+		if (err && err.name === "AbortError" || /cancel/i.test(errMessage)) return;
+		if (file) {
+			triggerDownload(file, file.name);
+			showExportStatus(`Share unavailable — downloaded ${file.name}`);
+		} else showExportError(errMessage || "Could not share snapshot. Please try again.");
 	} finally {
 		isExporting = false;
 		els.downloadBtn.disabled = false;
 		if (els.shareBtn) {
 			els.shareBtn.disabled = false;
-			els.shareBtn.textContent = "Share snapshot";
+			els.shareBtn.classList.remove("is-loading");
 		}
 	}
 }
@@ -1620,9 +2670,11 @@ function applySiteTheme(theme) {
 }
 function getSavedSiteTheme() {
 	try {
-		return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
+		const saved = localStorage.getItem(THEME_STORAGE_KEY);
+		if (saved) return saved === "dark" ? "dark" : "light";
+		return "dark";
 	} catch {
-		return "light";
+		return "dark";
 	}
 }
 function toggleSiteTheme() {
@@ -2711,7 +3763,7 @@ function init() {
 	enhanceCustomSelect(els.languageSelect, true);
 	enhanceCustomSelect(els.fontSizeSelect, true);
 	enhanceCustomSelect(els.exportFormatSelect, false);
-	enhanceColorPicker({
+	const windowBgColorPicker = enhanceColorPicker({
 		controlEl: els.windowBgPicker,
 		triggerEl: els.windowBgTrigger,
 		inputEl: els.windowBgInput,
@@ -2720,7 +3772,7 @@ function init() {
 		defaultHex: "#0D1117",
 		onChange: applyAppearance
 	});
-	enhanceColorPicker({
+	const titleBarBgColorPicker = enhanceColorPicker({
 		controlEl: els.titleBarBgPicker,
 		triggerEl: els.titleBarBgTrigger,
 		inputEl: els.titleBarBgInput,
@@ -2732,7 +3784,7 @@ function init() {
 	document.addEventListener("pointerdown", (event) => {
 		const target = event.target;
 		if (target instanceof Node) {
-			if (!target.closest(".custom-select") && !target.closest(".color-control")) closeAllMenus();
+			if (!target.closest(".custom-select") && !target.closest(".color-control") && !target.closest(".folder-select-wrap")) closeAllMenus();
 		}
 	});
 	applyAppearance();
@@ -2752,12 +3804,37 @@ function init() {
 	if (els.filenameTab) els.filenameTab.addEventListener("click", (event) => {
 		if (event.target !== els.filenameInput) els.filenameInput.focus();
 	});
-	els.languageSelect.addEventListener("change", updateSnapshotContent);
+	els.languageSelect.addEventListener("change", () => {
+		const lang = els.languageSelect.value;
+		if (lang !== "auto" && LANGUAGE_DEFAULT_FILES[lang]) els.filenameInput.value = LANGUAGE_DEFAULT_FILES[lang];
+		updateSnapshotContent();
+	});
 	setupSmartEditor(els.codeInput);
 	if (els.snapshotCodeWrap) els.snapshotCodeWrap.addEventListener("click", (event) => {
 		if (event.target !== els.codeInput) els.codeInput.focus();
 	});
 	els.fontSizeSelect.addEventListener("change", applyAppearance);
+	if (els.resetFontSizeBtn) els.resetFontSizeBtn.addEventListener("click", () => {
+		if (els.fontSizeSelect) els.fontSizeSelect.value = "12";
+		syncCustomSelect(els.fontSizeSelect);
+		applyAppearance();
+	});
+	if (els.resetCodeBtn) els.resetCodeBtn.addEventListener("click", () => {
+		els.codeInput.value = "";
+		updateSnapshotContent();
+	});
+	if (els.snapWidthInput) els.snapWidthInput.addEventListener("input", applyAppearance);
+	if (els.resetSnapSizeBtn) els.resetSnapSizeBtn.addEventListener("click", () => {
+		if (els.snapWidthInput) els.snapWidthInput.value = "auto";
+		applyAppearance();
+	});
+	if (els.resetWindowBgBtn && windowBgColorPicker) els.resetWindowBgBtn.addEventListener("click", () => {
+		windowBgColorPicker.setHex("#0D1117", true);
+	});
+	if (els.resetTitleBarBgBtn && titleBarBgColorPicker) els.resetTitleBarBgBtn.addEventListener("click", () => {
+		titleBarBgColorPicker.setHex("#1B1F25", true);
+	});
+	setupFolderControls();
 	els.showControlsInput.addEventListener("change", applyAppearance);
 	els.showFilenameInput.addEventListener("change", applyAppearance);
 	els.wrapLinesInput.addEventListener("change", applyAppearance);
@@ -2790,12 +3867,141 @@ function setupMobileTabs() {
 		setActiveTab(targetTab);
 	});
 }
+function setupFolderControls() {
+	const pathInput = els.folderPathInput;
+	const browseBtn = els.selectFolderBtn;
+	const resetBtn = els.resetFolderBtn;
+	const menu = els.folderPresetMenu;
+	const wrap = els.folderSelectWrap;
+	const presetBtns = els.folderPresetButtons || [];
+	const canUseDirectoryPicker = () => !isNativeApp() && window.self === window.top && typeof window.showDirectoryPicker === "function";
+	const closePresetMenu = () => {
+		if (!menu) return;
+		menu.hidden = true;
+		menu.classList.remove("is-open-up");
+		if (browseBtn) browseBtn.setAttribute("aria-expanded", "false");
+	};
+	const syncPresetHighlight = () => {
+		const current = normalizeFolderPath(pathInput ? pathInput.value : "");
+		for (const btn of presetBtns) {
+			const preset = normalizeFolderPath(btn.dataset.folderPreset || "");
+			const isSelected = Boolean(preset && preset.toLowerCase() === current.toLowerCase());
+			btn.classList.toggle("is-selected", isSelected);
+			btn.setAttribute("aria-selected", String(isSelected));
+		}
+	};
+	const openPresetMenu = () => {
+		if (!menu) return;
+		closeAllMenus(closePresetMenu);
+		syncPresetHighlight();
+		menu.hidden = false;
+		menu.classList.remove("is-open-up");
+		if (wrap) {
+			const rect = wrap.getBoundingClientRect();
+			const spaceBelow = window.innerHeight - rect.bottom;
+			const spaceAbove = rect.top;
+			if (spaceBelow < 210 && spaceAbove > spaceBelow) menu.classList.add("is-open-up");
+		}
+		if (browseBtn) browseBtn.setAttribute("aria-expanded", "true");
+	};
+	closeHandlers.push(closePresetMenu);
+	const savedPath = normalizeFolderPath(loadFolderPathFromStorage());
+	if (pathInput) pathInput.value = savedPath || getDefaultFolderPath();
+	if (browseBtn) {
+		browseBtn.setAttribute("aria-haspopup", canUseDirectoryPicker() ? "dialog" : "listbox");
+		browseBtn.setAttribute("aria-expanded", "false");
+		if (!canUseDirectoryPicker()) browseBtn.title = "Choose folder path";
+	}
+	if (canUseDirectoryPicker()) loadDirectoryHandleFromDb().then((savedHandle) => {
+		if (savedHandle) {
+			selectedDirectoryHandle = savedHandle;
+			if (pathInput) {
+				const currentVal = normalizeFolderPath(pathInput.value);
+				if (!currentVal || currentVal === "Downloads") {
+					pathInput.value = savedHandle.name;
+					saveFolderPathToStorage(savedHandle.name);
+				}
+			}
+		}
+	});
+	if (pathInput) {
+		pathInput.addEventListener("input", () => {
+			const normalized = normalizeFolderPath(pathInput.value);
+			saveFolderPathToStorage(normalized);
+			if (selectedDirectoryHandle) {
+				if ((normalized.split("/")[0] || "") !== selectedDirectoryHandle.name) {
+					selectedDirectoryHandle = null;
+					clearDirectoryHandleFromDb();
+				}
+			}
+		});
+		pathInput.addEventListener("blur", () => {
+			const normalized = normalizeFolderPath(pathInput.value);
+			if (!normalized) {
+				const fallback = getDefaultFolderPath();
+				pathInput.value = fallback;
+				saveFolderPathToStorage(fallback);
+			} else {
+				pathInput.value = normalized;
+				saveFolderPathToStorage(normalized);
+			}
+		});
+		pathInput.addEventListener("keydown", (event) => {
+			if (event.key === "Enter") {
+				event.preventDefault();
+				pathInput.blur();
+				showExportStatus(`Save path set to "${pathInput.value}"`);
+			} else if (event.key === "Escape") closePresetMenu();
+		});
+	}
+	if (browseBtn) browseBtn.addEventListener("click", async () => {
+		if (canUseDirectoryPicker()) {
+			closeAllMenus();
+			try {
+				const handle = await window.showDirectoryPicker({
+					id: "codesnap-export",
+					mode: "readwrite"
+				});
+				selectedDirectoryHandle = handle;
+				await saveDirectoryHandleToDb(handle);
+				if (pathInput) pathInput.value = handle.name;
+				saveFolderPathToStorage(handle.name);
+				showExportStatus(`Save folder set to "${handle.name}"`);
+				return;
+			} catch (err) {
+				if (err && err.name === "AbortError") return;
+			}
+		}
+		if (menu && menu.hidden) openPresetMenu();
+		else closePresetMenu();
+	});
+	for (const btn of presetBtns) btn.addEventListener("click", () => {
+		const preset = normalizeFolderPath(btn.dataset.folderPreset || "");
+		if (!preset) return;
+		selectedDirectoryHandle = null;
+		clearDirectoryHandleFromDb();
+		if (pathInput) pathInput.value = preset;
+		saveFolderPathToStorage(preset);
+		closePresetMenu();
+		showExportStatus(`Save path set to "${preset}"`);
+	});
+	if (resetBtn) resetBtn.addEventListener("click", () => {
+		selectedDirectoryHandle = null;
+		clearDirectoryHandleFromDb();
+		const defaultPath = getDefaultFolderPath();
+		if (pathInput) pathInput.value = defaultPath;
+		saveFolderPathToStorage("");
+		closePresetMenu();
+		showExportStatus(`Save path reset to "${defaultPath}"`);
+	});
+	document.addEventListener("keydown", (event) => {
+		if (event.key === "Escape" && menu && !menu.hidden) closePresetMenu();
+	});
+}
 function setupShareButton() {
 	if (!els.shareBtn) return;
-	if (typeof navigator !== "undefined" && typeof navigator.share === "function" && typeof File === "function") {
-		els.shareBtn.hidden = false;
-		els.shareBtn.addEventListener("click", handleShare);
-	}
+	els.shareBtn.hidden = false;
+	els.shareBtn.addEventListener("click", handleShare);
 }
 function setupPWAInstall() {
 	const btn = els.installAppBtn;
@@ -2870,3 +4076,4 @@ function registerServiceWorker() {
 	} catch {}
 }
 init();
+export { WebPlugin as n, buildRequestInit as r, Encoding as t };

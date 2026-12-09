@@ -1,4 +1,7 @@
 import { registerSW } from 'virtual:pwa-register';
+import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 
 const DEFAULT_CODE = '';
 
@@ -137,6 +140,7 @@ const els = {
   transparentBgInput: document.getElementById('transparentBgInput'),
   downloadBtn: document.getElementById('downloadBtn'),
   shareBtn: document.getElementById('shareBtn'),
+  exportStatus: document.getElementById('exportStatus'),
   exportError: document.getElementById('exportError'),
   snapshotExportFrame: document.getElementById('snapshotExportFrame'),
   snapshotNode: document.getElementById('snapshotNode'),
@@ -162,17 +166,26 @@ const els = {
   resetFontSizeBtn: document.getElementById('resetFontSizeBtn'),
   resetWindowBgBtn: document.getElementById('resetWindowBgBtn'),
   resetTitleBarBgBtn: document.getElementById('resetTitleBarBgBtn'),
+  folderSelectWrap: document.querySelector('.folder-select-wrap'),
   folderPathInput: document.getElementById('folderPathInput'),
   selectFolderBtn: document.getElementById('selectFolderBtn'),
+  resetFolderBtn: document.getElementById('resetFolderBtn'),
+  folderPresetMenu: document.getElementById('folderPresetMenu'),
+  folderPresetButtons: Array.from(document.querySelectorAll('[data-folder-preset]')),
   resetCodeBtn: document.getElementById('resetCodeBtn'),
   snapWidthInput: document.getElementById('snapWidthInput'),
   resetSnapSizeBtn: document.getElementById('resetSnapSizeBtn'),
 };
 
 const THEME_STORAGE_KEY = 'code-snapshot-studio-theme';
+const FOLDER_PATH_STORAGE_KEY = 'codesnap-save-folder-path';
+const FOLDER_DB_NAME = 'codesnap-storage';
+const FOLDER_DB_STORE = 'handles';
+const FOLDER_HANDLE_KEY = 'export-directory';
 const customSelectSyncMap = new WeakMap();
 const closeHandlers = [];
 let isExporting = false;
+let exportStatusTimer = null;
 
 function createChevronSvg(className) {
   const svgNS = 'http://www.w3.org/2000/svg';
@@ -1104,7 +1117,7 @@ function getMaxPixelRatio(targetEl) {
   return Math.min(desired, safeMax);
 }
 
-async function captureSnapshot(targetEl, methodName, options = {}) {
+async function captureSnapshot(targetEl, methodName, options = {}, onExportLayoutReady = null) {
   if (!window.htmlToImage || typeof window.htmlToImage[methodName] !== 'function') {
     throw new Error('The image export library (html-to-image) did not load. Please check your connection and reload.');
   }
@@ -1117,6 +1130,10 @@ async function captureSnapshot(targetEl, methodName, options = {}) {
 
   if (forceInlineIcon) {
     renderLanguageIcon(resolved.lang, true);
+  }
+
+  if (typeof onExportLayoutReady === 'function') {
+    onExportLayoutReady();
   }
 
   try {
@@ -1215,37 +1232,46 @@ function sanitizeSvgForTransparentExport(svgXml) {
   return new XMLSerializer().serializeToString(svgEl);
 }
 
-function loadSvgAsImage(svgXml) {
+function loadSvgAsImage(svgXml, useDataUrl = false) {
   return new Promise((resolve, reject) => {
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-    const reader = new FileReader();
 
+    const loadSrc = (src, revokeAfterLoad = false) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => {
+        img.onload = null;
+        img.onerror = null;
+        if (revokeAfterLoad) URL.revokeObjectURL(src);
+        resolve(img);
+      };
+      img.onerror = () => {
+        img.onload = null;
+        img.onerror = null;
+        if (revokeAfterLoad) URL.revokeObjectURL(src);
+        reject(new Error('Could not rasterize snapshot SVG.'));
+      };
+      img.src = src;
+    };
+
+    if (!useDataUrl && typeof URL.createObjectURL === 'function') {
+      const objectUrl = URL.createObjectURL(svgBlob);
+      loadSrc(objectUrl, true);
+      return;
+    }
+
+    const reader = new FileReader();
     reader.onerror = () => {
       reject(new Error('Could not read snapshot SVG for rasterization.'));
     };
-
     reader.onload = () => {
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl) {
         reject(new Error('Could not rasterize snapshot SVG.'));
         return;
       }
-
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => {
-        img.onload = null;
-        img.onerror = null;
-        resolve(img);
-      };
-      img.onerror = () => {
-        img.onload = null;
-        img.onerror = null;
-        reject(new Error('Could not rasterize snapshot SVG.'));
-      };
-      img.src = dataUrl;
+      loadSrc(dataUrl, false);
     };
-
     reader.readAsDataURL(svgBlob);
   });
 }
@@ -1316,31 +1342,212 @@ async function verifyPngBlobHeader(blob) {
   }
 }
 
-async function buildPngBlob() {
-  const transparentBg = els.transparentBgInput.checked;
-  const target = els.snapshotExportFrame || els.snapshotNode;
-  const rect = target.getBoundingClientRect();
-  const windowRect = els.snapshotNode.getBoundingClientRect();
-  const pixelRatio = getMaxPixelRatio(target);
+function isNativeApp() {
+  try {
+    return Boolean(Capacitor && typeof Capacitor.isNativePlatform === 'function' && Capacitor.isNativePlatform());
+  } catch {
+    return false;
+  }
+}
 
-  const svgDataUrl = await captureSnapshot(target, 'toSvg', {
-    cacheBust: true,
-    skipFonts: true,
-    backgroundColor: undefined,
-    style: transparentBg
-      ? {
-          background: 'transparent',
-          backgroundColor: 'transparent',
-          backgroundImage: 'none',
-          colorScheme: 'normal',
-        }
-      : undefined,
+function getDefaultFolderPath() {
+  return isNativeApp() ? 'Documents/CodeSnap' : 'Downloads';
+}
+
+function normalizeFolderPath(rawPath) {
+  const cleaned = String(rawPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^Folder:\s*/i, '')
+    .trim();
+  if (!cleaned) return '';
+  const segments = cleaned
+    .split('/')
+    .map((seg) => seg.trim())
+    .filter((seg) => seg && seg !== '.' && seg !== '..')
+    .map((seg) => seg.replace(/[<>:"|?*\x00-\x1F]/g, '_'));
+  return segments.join('/');
+}
+
+function clearExportMessages() {
+  if (exportStatusTimer) {
+    clearTimeout(exportStatusTimer);
+    exportStatusTimer = null;
+  }
+  if (els.exportError) {
+    els.exportError.hidden = true;
+    els.exportError.textContent = '';
+  }
+  if (els.exportStatus) {
+    els.exportStatus.hidden = true;
+    els.exportStatus.textContent = '';
+  }
+}
+
+function showExportStatus(message, durationMs = 5000) {
+  if (exportStatusTimer) {
+    clearTimeout(exportStatusTimer);
+    exportStatusTimer = null;
+  }
+  if (els.exportError) {
+    els.exportError.hidden = true;
+    els.exportError.textContent = '';
+  }
+  if (!els.exportStatus) return;
+  els.exportStatus.textContent = message;
+  els.exportStatus.hidden = false;
+  if (durationMs > 0) {
+    exportStatusTimer = setTimeout(() => {
+      if (els.exportStatus) {
+        els.exportStatus.hidden = true;
+        els.exportStatus.textContent = '';
+      }
+      exportStatusTimer = null;
+    }, durationMs);
+  }
+}
+
+function showExportError(message) {
+  if (exportStatusTimer) {
+    clearTimeout(exportStatusTimer);
+    exportStatusTimer = null;
+  }
+  if (els.exportStatus) {
+    els.exportStatus.hidden = true;
+    els.exportStatus.textContent = '';
+  }
+  if (!els.exportError) return;
+  els.exportError.textContent = message;
+  els.exportError.hidden = false;
+}
+
+function saveFolderPathToStorage(pathValue) {
+  try {
+    if (pathValue) {
+      localStorage.setItem(FOLDER_PATH_STORAGE_KEY, pathValue);
+    } else {
+      localStorage.removeItem(FOLDER_PATH_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures in restricted contexts
+  }
+}
+
+function loadFolderPathFromStorage() {
+  try {
+    return localStorage.getItem(FOLDER_PATH_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function openFolderDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const request = indexedDB.open(FOLDER_DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(FOLDER_DB_STORE)) {
+        db.createObjectStore(FOLDER_DB_STORE);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Failed to open IndexedDB'));
   });
+}
 
-  const rawSvgXml = dataUriToSvgString(svgDataUrl);
-  const cleanSvgXml = transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml;
-  const img = await loadSvgAsImage(cleanSvgXml);
+async function saveDirectoryHandleToDb(handle) {
+  try {
+    const db = await openFolderDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(FOLDER_DB_STORE, 'readwrite');
+      tx.objectStore(FOLDER_DB_STORE).put(handle, FOLDER_HANDLE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Non-fatal if IndexedDB is unavailable
+  }
+}
 
+async function loadDirectoryHandleFromDb() {
+  try {
+    const db = await openFolderDb();
+    const handle = await new Promise((resolve, reject) => {
+      const tx = db.transaction(FOLDER_DB_STORE, 'readonly');
+      const req = tx.objectStore(FOLDER_DB_STORE).get(FOLDER_HANDLE_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    return handle;
+  } catch {
+    return null;
+  }
+}
+
+async function clearDirectoryHandleFromDb() {
+  try {
+    const db = await openFolderDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(FOLDER_DB_STORE, 'readwrite');
+      tx.objectStore(FOLDER_DB_STORE).delete(FOLDER_HANDLE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not encode file for saving.'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+function convertImageBlobToPng(blob) {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = async () => {
+      URL.revokeObjectURL(objectUrl);
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, img.naturalWidth || img.width);
+        canvas.height = Math.max(1, img.naturalHeight || img.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not initialize canvas for clipboard conversion.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0);
+        const pngBlob = await canvasToPngBlob(canvas);
+        resolve(pngBlob);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Could not convert image for clipboard.'));
+    };
+    img.src = objectUrl;
+  });
+}
+
+function rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg) {
   const baseWidth = Math.max(1, img.naturalWidth || Math.ceil(rect.width));
   const baseHeight = Math.max(1, img.naturalHeight || Math.ceil(rect.height));
   const maxCanvasDim = 16384;
@@ -1368,8 +1575,66 @@ async function buildPngBlob() {
   }
   ctx.drawImage(img, 0, 0, canvasWidth, canvasHeight);
 
+  return { outputCanvas, ctx, canvasWidth, canvasHeight };
+}
+
+async function buildPngBlob() {
+  const transparentBg = els.transparentBgInput.checked;
+  const target = els.snapshotExportFrame || els.snapshotNode;
+  let rect = target.getBoundingClientRect();
+  let windowRect = els.snapshotNode.getBoundingClientRect();
+  let pixelRatio = getMaxPixelRatio(target);
+
+  const svgDataUrl = await captureSnapshot(
+    target,
+    'toSvg',
+    {
+      cacheBust: true,
+      skipFonts: true,
+      backgroundColor: undefined,
+      style: transparentBg
+        ? {
+            background: 'transparent',
+            backgroundColor: 'transparent',
+            backgroundImage: 'none',
+            colorScheme: 'normal',
+          }
+        : undefined,
+    },
+    () => {
+      rect = target.getBoundingClientRect();
+      windowRect = els.snapshotNode.getBoundingClientRect();
+      pixelRatio = getMaxPixelRatio(target);
+    }
+  );
+
+  const rawSvgXml = dataUriToSvgString(svgDataUrl);
+  const cleanSvgXml = transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml;
+  let img = await loadSvgAsImage(cleanSvgXml, false);
+  let { outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(
+    img,
+    rect,
+    pixelRatio,
+    transparentBg
+  );
+
   if (transparentBg) {
-    verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+    try {
+      verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+    } catch (err) {
+      if (err && err.name === 'SecurityError') {
+        img = await loadSvgAsImage(cleanSvgXml, true);
+        ({ outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(
+          img,
+          rect,
+          pixelRatio,
+          transparentBg
+        ));
+        verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+      } else {
+        throw err;
+      }
+    }
   }
 
   const pngBlob = await canvasToPngBlob(outputCanvas);
@@ -1381,6 +1646,71 @@ async function buildPngBlob() {
 
 let selectedDirectoryHandle = null;
 
+async function ensureDirectoryPermission(dirHandle) {
+  if (!dirHandle) return false;
+  try {
+    if (typeof dirHandle.queryPermission === 'function') {
+      const current = await dirHandle.queryPermission({ mode: 'readwrite' });
+      if (current === 'granted') return true;
+    }
+    if (typeof dirHandle.requestPermission === 'function') {
+      const requested = await dirHandle.requestPermission({ mode: 'readwrite' });
+      return requested === 'granted';
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function saveFileNative(blob, filename) {
+  const base64Data = await blobToBase64(blob);
+  const rawFolder = els.folderPathInput ? els.folderPathInput.value : '';
+  const normalized = normalizeFolderPath(rawFolder) || 'Documents/CodeSnap';
+  const segments = normalized.split('/');
+  const firstLower = (segments[0] || '').toLowerCase();
+  const restPath = segments.slice(1).join('/');
+
+  const tryWrite = async (directory, relPath, displayPrefix) => {
+    await Filesystem.writeFile({
+      path: relPath,
+      data: base64Data,
+      directory,
+      recursive: true,
+    });
+    return displayPrefix ? `${displayPrefix}/${relPath}` : relPath;
+  };
+
+  if (firstLower === 'download' || firstLower === 'downloads') {
+    const extPath = restPath ? `Download/${restPath}/${filename}` : `Download/${filename}`;
+    try {
+      return await tryWrite(Directory.ExternalStorage, extPath, '');
+    } catch {
+      const fallbackPath = restPath ? `CodeSnap/${restPath}/${filename}` : `CodeSnap/${filename}`;
+      return await tryWrite(Directory.Documents, fallbackPath, 'Documents');
+    }
+  }
+
+  if (firstLower === 'pictures' || firstLower === 'dcim') {
+    const rootFolder = firstLower === 'dcim' ? 'DCIM' : 'Pictures';
+    const extPath = restPath ? `${rootFolder}/${restPath}/${filename}` : `${rootFolder}/${filename}`;
+    try {
+      return await tryWrite(Directory.ExternalStorage, extPath, '');
+    } catch {
+      const fallbackPath = restPath ? `CodeSnap/${restPath}/${filename}` : `CodeSnap/${filename}`;
+      return await tryWrite(Directory.Documents, fallbackPath, 'Documents');
+    }
+  }
+
+  if (firstLower === 'documents') {
+    const docPath = restPath ? `${restPath}/${filename}` : filename;
+    return await tryWrite(Directory.Documents, docPath, 'Documents');
+  }
+
+  const customDocPath = `${normalized}/${filename}`;
+  return await tryWrite(Directory.Documents, customDocPath, 'Documents');
+}
+
 async function saveSnapshotFile(blobOrDataUrl, filename) {
   let blob = blobOrDataUrl;
   if (!(blob instanceof Blob)) {
@@ -1388,28 +1718,48 @@ async function saveSnapshotFile(blobOrDataUrl, filename) {
     blob = await res.blob();
   }
 
+  if (isNativeApp()) {
+    const savedLocation = await saveFileNative(blob, filename);
+    return { mode: 'native', location: savedLocation };
+  }
+
   if (selectedDirectoryHandle) {
     try {
-      const fileHandle = await selectedDirectoryHandle.getFileHandle(filename, { create: true });
-      const writable = await fileHandle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return;
-    } catch (err) {
-      if (err.name !== 'AbortError') {
-        console.warn('Directory write failed, falling back to browser download', err);
-      } else {
-        return;
+      const hasPermission = await ensureDirectoryPermission(selectedDirectoryHandle);
+      if (hasPermission) {
+        let targetDir = selectedDirectoryHandle;
+        const normalizedInput = normalizeFolderPath(els.folderPathInput ? els.folderPathInput.value : '');
+        const inputSegments = normalizedInput ? normalizedInput.split('/') : [];
+        let displayPath = selectedDirectoryHandle.name;
+
+        if (inputSegments.length > 1 && inputSegments[0] === selectedDirectoryHandle.name) {
+          for (const sub of inputSegments.slice(1)) {
+            targetDir = await targetDir.getDirectoryHandle(sub, { create: true });
+          }
+          displayPath = inputSegments.join('/');
+        }
+
+        const fileHandle = await targetDir.getFileHandle(filename, { create: true });
+        const writable = await fileHandle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return { mode: 'directory', location: `${displayPath}/${filename}` };
       }
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return { mode: 'aborted', location: '' };
+      }
+      console.warn('Directory write failed, falling back to browser download', err);
     }
   }
 
   triggerDownload(blob, filename);
+  return { mode: 'download', location: filename };
 }
 
 async function exportPng() {
   const pngBlob = await buildPngBlob();
-  await saveSnapshotFile(pngBlob, getExportFilename('png'));
+  return await saveSnapshotFile(pngBlob, getExportFilename('png'));
 }
 
 async function exportJpg() {
@@ -1422,7 +1772,7 @@ async function exportJpg() {
     cacheBust: true,
     backgroundColor: '#FFFFFF',
   });
-  await saveSnapshotFile(dataUrl, getExportFilename('jpg'));
+  return await saveSnapshotFile(dataUrl, getExportFilename('jpg'));
 }
 
 async function exportSvg() {
@@ -1432,7 +1782,7 @@ async function exportSvg() {
   });
   const svgXml = dataUriToSvgString(dataUrl);
   const blob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
-  await saveSnapshotFile(blob, getExportFilename('svg'));
+  return await saveSnapshotFile(blob, getExportFilename('svg'));
 }
 
 async function buildSnapshotFileForShare(format) {
@@ -1473,25 +1823,32 @@ async function handleDownload() {
   els.downloadBtn.disabled = true;
   if (els.shareBtn) els.shareBtn.disabled = true;
   els.downloadBtn.textContent = 'Preparing...';
-  els.exportError.hidden = true;
-  els.exportError.textContent = '';
+  clearExportMessages();
 
   try {
+    let result;
     if (format === 'png') {
-      await exportPng();
+      result = await exportPng();
     } else if (format === 'jpg') {
-      await exportJpg();
+      result = await exportJpg();
     } else if (format === 'svg') {
-      await exportSvg();
+      result = await exportSvg();
     } else {
       throw new Error(`Unsupported export format: ${format}`);
+    }
+
+    if (result && result.mode === 'native') {
+      showExportStatus(`Saved to ${result.location}`);
+    } else if (result && result.mode === 'directory') {
+      showExportStatus(`Saved to ${result.location}`);
+    } else if (result && result.mode === 'download') {
+      showExportStatus(`Downloaded ${result.location}`);
     }
   } catch (err) {
     const message = err instanceof Error && err.message
       ? err.message
       : 'Could not generate snapshot. Please try again.';
-    els.exportError.textContent = message;
-    els.exportError.hidden = false;
+    showExportError(message);
   } finally {
     isExporting = false;
     els.downloadBtn.disabled = false;
@@ -1506,38 +1863,103 @@ async function handleShare() {
   const format = els.exportFormatSelect.value;
   isExporting = true;
   els.downloadBtn.disabled = true;
-  if (els.shareBtn) els.shareBtn.disabled = true;
-  els.exportError.hidden = true;
-  els.exportError.textContent = '';
+  if (els.shareBtn) {
+    els.shareBtn.disabled = true;
+    els.shareBtn.classList.add('is-loading');
+  }
+  clearExportMessages();
+
+  let file = null;
 
   try {
-    const file = await buildSnapshotFileForShare(format);
-    if (typeof navigator.share === 'function' && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+    file = await buildSnapshotFileForShare(format);
+
+    if (isNativeApp()) {
+      const base64Data = await blobToBase64(file);
+      await Filesystem.writeFile({
+        path: file.name,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+      const uriResult = await Filesystem.getUri({
+        path: file.name,
+        directory: Directory.Cache,
+      });
+      await Share.share({
+        title: file.name,
+        files: [uriResult.uri],
+        dialogTitle: 'Share snapshot',
+      });
+      showExportStatus(`Shared ${file.name}`);
+      return;
+    }
+
+    if (
+      typeof navigator.share === 'function' &&
+      typeof navigator.canShare === 'function' &&
+      navigator.canShare({ files: [file] })
+    ) {
       await navigator.share({
         files: [file],
         title: file.name,
       });
+      showExportStatus(`Shared ${file.name}`);
       return;
     }
 
-    if (navigator.clipboard && window.ClipboardItem && file.type.startsWith('image/')) {
-      await navigator.clipboard.write([
-        new ClipboardItem({ [file.type]: file })
-      ]);
-      alert('Snapshot image copied to clipboard!');
-      return;
+    if (format === 'svg' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        const svgText = await file.text();
+        await navigator.clipboard.writeText(svgText);
+        showExportStatus('SVG code copied to clipboard');
+        return;
+      } catch {
+        // Fall through to save/download fallback
+      }
     }
 
-    triggerDownload(file, file.name);
+    if (
+      (format === 'png' || format === 'jpg') &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.write === 'function' &&
+      typeof window.ClipboardItem === 'function'
+    ) {
+      try {
+        const clipboardBlob = file.type === 'image/png' ? file : await convertImageBlobToPng(file);
+        await navigator.clipboard.write([
+          new window.ClipboardItem({ 'image/png': clipboardBlob }),
+        ]);
+        showExportStatus('Snapshot image copied to clipboard');
+        return;
+      } catch {
+        // Fall through to save/download fallback
+      }
+    }
+
+    const saved = await saveSnapshotFile(file, file.name);
+    if (saved && saved.mode === 'directory') {
+      showExportStatus(`Share unavailable here — saved to ${saved.location}`);
+    } else {
+      showExportStatus(`Share unavailable here — downloaded ${file.name}`);
+    }
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    const errMessage = err instanceof Error ? err.message : '';
+    if ((err && err.name === 'AbortError') || /cancel/i.test(errMessage)) {
       return;
     }
-    triggerDownload(file, file.name);
+    if (file) {
+      triggerDownload(file, file.name);
+      showExportStatus(`Share unavailable — downloaded ${file.name}`);
+    } else {
+      showExportError(errMessage || 'Could not share snapshot. Please try again.');
+    }
   } finally {
     isExporting = false;
     els.downloadBtn.disabled = false;
-    if (els.shareBtn) els.shareBtn.disabled = false;
+    if (els.shareBtn) {
+      els.shareBtn.disabled = false;
+      els.shareBtn.classList.remove('is-loading');
+    }
   }
 }
 
@@ -2961,7 +3383,11 @@ function init() {
   document.addEventListener('pointerdown', (event) => {
     const target = event.target;
     if (target instanceof Node) {
-      if (!target.closest('.custom-select') && !target.closest('.color-control')) {
+      if (
+        !target.closest('.custom-select') &&
+        !target.closest('.color-control') &&
+        !target.closest('.folder-select-wrap')
+      ) {
         closeAllMenus();
       }
     }
@@ -3054,37 +3480,7 @@ function init() {
     });
   }
 
-  if (els.selectFolderBtn) {
-    els.selectFolderBtn.addEventListener('click', async () => {
-      if (window.self !== window.top) {
-        if (els.folderPathInput) {
-          els.folderPathInput.value = 'Default Downloads (Restricted in preview iframe)';
-        }
-        alert('Directory picker is restricted inside preview iframes. Snapshots will download to your default Downloads folder.');
-        return;
-      }
-
-      if (typeof window.showDirectoryPicker === 'function') {
-        try {
-          selectedDirectoryHandle = await window.showDirectoryPicker();
-          if (els.folderPathInput) {
-            els.folderPathInput.value = `Folder: ${selectedDirectoryHandle.name}`;
-          }
-        } catch (err) {
-          if (err.name !== 'AbortError') {
-            if (els.folderPathInput) {
-              els.folderPathInput.value = 'Browser Default Downloads';
-            }
-          }
-        }
-      } else {
-        if (els.folderPathInput) {
-          els.folderPathInput.value = 'Browser Default Downloads (API not supported)';
-        }
-        alert('File System Access API (directory selection) is not supported in this browser. Files will download to your default Downloads folder.');
-      }
-    });
-  }
+  setupFolderControls();
 
   els.showControlsInput.addEventListener('change', applyAppearance);
   els.showFilenameInput.addEventListener('change', applyAppearance);
@@ -3127,6 +3523,188 @@ function setupMobileTabs() {
       setActiveTab(targetTab);
     });
   }
+}
+
+function setupFolderControls() {
+  const pathInput = els.folderPathInput;
+  const browseBtn = els.selectFolderBtn;
+  const resetBtn = els.resetFolderBtn;
+  const menu = els.folderPresetMenu;
+  const wrap = els.folderSelectWrap;
+  const presetBtns = els.folderPresetButtons || [];
+
+  const canUseDirectoryPicker = () =>
+    !isNativeApp() &&
+    window.self === window.top &&
+    typeof window.showDirectoryPicker === 'function';
+
+  const closePresetMenu = () => {
+    if (!menu) return;
+    menu.hidden = true;
+    menu.classList.remove('is-open-up');
+    if (browseBtn) browseBtn.setAttribute('aria-expanded', 'false');
+  };
+
+  const syncPresetHighlight = () => {
+    const current = normalizeFolderPath(pathInput ? pathInput.value : '');
+    for (const btn of presetBtns) {
+      const preset = normalizeFolderPath(btn.dataset.folderPreset || '');
+      const isSelected = Boolean(preset && preset.toLowerCase() === current.toLowerCase());
+      btn.classList.toggle('is-selected', isSelected);
+      btn.setAttribute('aria-selected', String(isSelected));
+    }
+  };
+
+  const openPresetMenu = () => {
+    if (!menu) return;
+    closeAllMenus(closePresetMenu);
+    syncPresetHighlight();
+    menu.hidden = false;
+    menu.classList.remove('is-open-up');
+    if (wrap) {
+      const rect = wrap.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom;
+      const spaceAbove = rect.top;
+      if (spaceBelow < 210 && spaceAbove > spaceBelow) {
+        menu.classList.add('is-open-up');
+      }
+    }
+    if (browseBtn) browseBtn.setAttribute('aria-expanded', 'true');
+  };
+
+  closeHandlers.push(closePresetMenu);
+
+  const savedPath = normalizeFolderPath(loadFolderPathFromStorage());
+  if (pathInput) {
+    pathInput.value = savedPath || getDefaultFolderPath();
+  }
+
+  if (browseBtn) {
+    browseBtn.setAttribute('aria-haspopup', canUseDirectoryPicker() ? 'dialog' : 'listbox');
+    browseBtn.setAttribute('aria-expanded', 'false');
+    if (!canUseDirectoryPicker()) {
+      browseBtn.title = 'Choose folder path';
+    }
+  }
+
+  if (canUseDirectoryPicker()) {
+    loadDirectoryHandleFromDb().then((savedHandle) => {
+      if (savedHandle) {
+        selectedDirectoryHandle = savedHandle;
+        if (pathInput) {
+          const currentVal = normalizeFolderPath(pathInput.value);
+          if (!currentVal || currentVal === 'Downloads') {
+            pathInput.value = savedHandle.name;
+            saveFolderPathToStorage(savedHandle.name);
+          }
+        }
+      }
+    });
+  }
+
+  if (pathInput) {
+    pathInput.addEventListener('input', () => {
+      const normalized = normalizeFolderPath(pathInput.value);
+      saveFolderPathToStorage(normalized);
+      if (selectedDirectoryHandle) {
+        const firstSeg = normalized.split('/')[0] || '';
+        if (firstSeg !== selectedDirectoryHandle.name) {
+          selectedDirectoryHandle = null;
+          clearDirectoryHandleFromDb();
+        }
+      }
+    });
+
+    pathInput.addEventListener('blur', () => {
+      const normalized = normalizeFolderPath(pathInput.value);
+      if (!normalized) {
+        const fallback = getDefaultFolderPath();
+        pathInput.value = fallback;
+        saveFolderPathToStorage(fallback);
+      } else {
+        pathInput.value = normalized;
+        saveFolderPathToStorage(normalized);
+      }
+    });
+
+    pathInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        pathInput.blur();
+        showExportStatus(`Save path set to "${pathInput.value}"`);
+      } else if (event.key === 'Escape') {
+        closePresetMenu();
+      }
+    });
+  }
+
+  if (browseBtn) {
+    browseBtn.addEventListener('click', async () => {
+      if (canUseDirectoryPicker()) {
+        closeAllMenus();
+        try {
+          const handle = await window.showDirectoryPicker({
+            id: 'codesnap-export',
+            mode: 'readwrite',
+          });
+          selectedDirectoryHandle = handle;
+          await saveDirectoryHandleToDb(handle);
+          if (pathInput) {
+            pathInput.value = handle.name;
+          }
+          saveFolderPathToStorage(handle.name);
+          showExportStatus(`Save folder set to "${handle.name}"`);
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError') {
+            return;
+          }
+          // Fall back to preset menu if picker is blocked (e.g. iframe policy)
+        }
+      }
+
+      if (menu && menu.hidden) {
+        openPresetMenu();
+      } else {
+        closePresetMenu();
+      }
+    });
+  }
+
+  for (const btn of presetBtns) {
+    btn.addEventListener('click', () => {
+      const preset = normalizeFolderPath(btn.dataset.folderPreset || '');
+      if (!preset) return;
+      selectedDirectoryHandle = null;
+      clearDirectoryHandleFromDb();
+      if (pathInput) {
+        pathInput.value = preset;
+      }
+      saveFolderPathToStorage(preset);
+      closePresetMenu();
+      showExportStatus(`Save path set to "${preset}"`);
+    });
+  }
+
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      selectedDirectoryHandle = null;
+      clearDirectoryHandleFromDb();
+      const defaultPath = getDefaultFolderPath();
+      if (pathInput) {
+        pathInput.value = defaultPath;
+      }
+      saveFolderPathToStorage('');
+      closePresetMenu();
+      showExportStatus(`Save path reset to "${defaultPath}"`);
+    });
+  }
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && menu && !menu.hidden) {
+      closePresetMenu();
+    }
+  });
 }
 
 function setupShareButton() {

@@ -265,11 +265,43 @@
               </label>
             </div>
 
-            <div class="field-group">
-              <span id="saveFolderLabel" class="field-label">Save folder / path</span>
-              <div class="folder-select-row">
-                <input id="folderPathInput" type="text" class="text-input text-input--compact" readonly value="Default Browser Downloads" placeholder="Select save folder..." aria-labelledby="saveFolderLabel" />
-                <button id="selectFolderBtn" type="button" class="secondary-button secondary-button--compact">Select folder...</button>
+            <div class="field-group folder-field-group">
+              <div class="field-label-row">
+                <span id="saveFolderLabel" class="field-label">Save folder / path</span>
+                <button id="resetFolderBtn" type="button" class="field-reset-btn" title="Reset to default Downloads">Reset</button>
+              </div>
+              <div class="folder-select-wrap">
+                <div class="folder-select-row">
+                  <span class="folder-row-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+                    </svg>
+                  </span>
+                  <input
+                    id="folderPathInput"
+                    type="text"
+                    class="text-input text-input--compact"
+                    value="Downloads"
+                    placeholder="e.g. Downloads/CodeSnap"
+                    aria-labelledby="saveFolderLabel"
+                    autocomplete="off"
+                    spellcheck="false"
+                  />
+                  <button
+                    id="selectFolderBtn"
+                    type="button"
+                    class="secondary-button secondary-button--compact folder-browse-btn"
+                    title="Choose save folder"
+                  >
+                    Browse
+                  </button>
+                </div>
+                <div id="folderPresetMenu" class="custom-select-menu folder-preset-menu" role="listbox" aria-label="Quick folder paths" hidden>
+                  <button type="button" class="custom-select-option" data-folder-preset="Downloads">Downloads (Default)</button>
+                  <button type="button" class="custom-select-option" data-folder-preset="Documents/CodeSnap">Documents/CodeSnap</button>
+                  <button type="button" class="custom-select-option" data-folder-preset="Pictures/CodeSnap">Pictures/CodeSnap</button>
+                  <button type="button" class="custom-select-option" data-folder-preset="Desktop/CodeSnap">Desktop/CodeSnap</button>
+                </div>
               </div>
             </div>
 
@@ -287,6 +319,7 @@
               </button>
             </div>
 
+            <p id="exportStatus" class="status-message" role="status" aria-live="polite" hidden></p>
             <p id="exportError" class="error-message" role="alert" hidden></p>
           </section>
         </aside>
