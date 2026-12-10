@@ -1888,7 +1888,7 @@ body {
 }
 
 .folder-select-wrap.is-open {
-  z-index: 80;
+  z-index: 120;
 }
 
 .folder-select-row {
@@ -1959,7 +1959,8 @@ body {
 }
 
 .folder-preset-menu {
-  max-height: 185px;
+  z-index: 125;
+  max-height: 195px;
 }
 
 .export-actions {

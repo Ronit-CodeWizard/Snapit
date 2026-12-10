@@ -1,7 +1,10 @@
 import { registerSW } from 'virtual:pwa-register';
-import { Capacitor } from '@capacitor/core';
+import * as htmlToImageLib from 'html-to-image';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Filesystem, Directory } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
+
+const NativeExport = registerPlugin('NativeExport');
 
 const DEFAULT_CODE = '';
 
@@ -179,6 +182,7 @@ const els = {
 
 const THEME_STORAGE_KEY = 'code-snapshot-studio-theme';
 const FOLDER_PATH_STORAGE_KEY = 'codesnap-save-folder-path';
+const FOLDER_URI_STORAGE_KEY = 'codesnap-save-folder-uri';
 const FOLDER_DB_NAME = 'codesnap-storage';
 const FOLDER_DB_STORE = 'handles';
 const FOLDER_HANDLE_KEY = 'export-directory';
@@ -186,6 +190,7 @@ const customSelectSyncMap = new WeakMap();
 const closeHandlers = [];
 let isExporting = false;
 let exportStatusTimer = null;
+let selectedNativeFolderUri = '';
 
 function createChevronSvg(className) {
   const svgNS = 'http://www.w3.org/2000/svg';
@@ -1109,17 +1114,60 @@ function dataUriToSvgString(dataUri) {
   return decodeURIComponent(dataUri.slice(commaIndex + 1));
 }
 
+function getHtmlToImage() {
+  if (htmlToImageLib && typeof htmlToImageLib.toSvg === 'function') {
+    return htmlToImageLib;
+  }
+  if (window.htmlToImage && typeof window.htmlToImage.toSvg === 'function') {
+    return window.htmlToImage;
+  }
+  return null;
+}
+
+function dataUrlToBlob(dataUrl) {
+  if (dataUrl instanceof Blob) return dataUrl;
+  const commaIdx = String(dataUrl || '').indexOf(',');
+  if (commaIdx === -1) {
+    throw new Error('Invalid image data format.');
+  }
+  const header = dataUrl.slice(0, commaIdx);
+  const body = dataUrl.slice(commaIdx + 1);
+  const mimeMatch = header.match(/data:([^;]+)/i);
+  const mimeType = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+  if (/;base64/i.test(header)) {
+    const binary = atob(body);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mimeType });
+  }
+  return new Blob([decodeURIComponent(body)], { type: mimeType });
+}
+
+function getMimeTypeForFilename(filename) {
+  const lower = String(filename || '').toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return 'image/png';
+}
+
 function getMaxPixelRatio(targetEl) {
   const rect = targetEl.getBoundingClientRect();
   const maxDim = Math.max(1, rect.width, rect.height);
-  const desired = Math.max(4, Math.ceil(window.devicePixelRatio || 4));
-  const safeMax = Math.max(2, Math.floor(15000 / maxDim));
-  return Math.min(desired, safeMax);
+  const isCompact = isNativeApp() || window.innerWidth < 900;
+  const maxCanvasDim = isCompact ? 4096 : 12000;
+  const desired = isCompact
+    ? Math.min(3, Math.max(2, Math.ceil(window.devicePixelRatio || 2)))
+    : Math.max(4, Math.ceil(window.devicePixelRatio || 4));
+  const safeMax = Math.max(1, Math.floor(maxCanvasDim / maxDim));
+  return Math.max(1, Math.min(desired, safeMax));
 }
 
 async function captureSnapshot(targetEl, methodName, options = {}, onExportLayoutReady = null) {
-  if (!window.htmlToImage || typeof window.htmlToImage[methodName] !== 'function') {
-    throw new Error('The image export library (html-to-image) did not load. Please check your connection and reload.');
+  const lib = getHtmlToImage();
+  if (!lib || typeof lib[methodName] !== 'function') {
+    throw new Error('The image export library did not load. Please reload the app.');
   }
 
   const resolved = getResolvedLanguage();
@@ -1137,10 +1185,10 @@ async function captureSnapshot(targetEl, methodName, options = {}, onExportLayou
   }
 
   try {
-    return await window.htmlToImage[methodName](targetEl, options);
+    return await lib[methodName](targetEl, options);
   } catch {
     renderLanguageIcon(resolved.lang, true);
-    return await window.htmlToImage[methodName](targetEl, {
+    return await lib[methodName](targetEl, {
       ...options,
       skipFonts: true,
     });
@@ -1232,7 +1280,7 @@ function sanitizeSvgForTransparentExport(svgXml) {
   return new XMLSerializer().serializeToString(svgEl);
 }
 
-function loadSvgAsImage(svgXml, useDataUrl = false) {
+function loadSvgAsImage(svgXml, useObjectUrl = false) {
   return new Promise((resolve, reject) => {
     const svgBlob = new Blob([svgXml], { type: 'image/svg+xml;charset=utf-8' });
 
@@ -1254,7 +1302,7 @@ function loadSvgAsImage(svgXml, useDataUrl = false) {
       img.src = src;
     };
 
-    if (!useDataUrl && typeof URL.createObjectURL === 'function') {
+    if (useObjectUrl && typeof URL.createObjectURL === 'function') {
       const objectUrl = URL.createObjectURL(svgBlob);
       loadSrc(objectUrl, true);
       return;
@@ -1350,8 +1398,36 @@ function isNativeApp() {
   }
 }
 
+function hasNativeExportPlugin() {
+  try {
+    return isNativeApp() && typeof Capacitor.isPluginAvailable === 'function' && Capacitor.isPluginAvailable('NativeExport');
+  } catch {
+    return false;
+  }
+}
+
 function getDefaultFolderPath() {
-  return isNativeApp() ? 'Documents/CodeSnap' : 'Downloads';
+  return 'Downloads';
+}
+
+function saveFolderUriToStorage(uriValue) {
+  try {
+    if (uriValue) {
+      localStorage.setItem(FOLDER_URI_STORAGE_KEY, uriValue);
+    } else {
+      localStorage.removeItem(FOLDER_URI_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage failures in restricted contexts
+  }
+}
+
+function loadFolderUriFromStorage() {
+  try {
+    return localStorage.getItem(FOLDER_URI_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 function normalizeFolderPath(rawPath) {
@@ -1550,7 +1626,7 @@ function convertImageBlobToPng(blob) {
 function rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg) {
   const baseWidth = Math.max(1, img.naturalWidth || Math.ceil(rect.width));
   const baseHeight = Math.max(1, img.naturalHeight || Math.ceil(rect.height));
-  const maxCanvasDim = 16384;
+  const maxCanvasDim = isNativeApp() || window.innerWidth < 900 ? 4096 : 16384;
   let canvasWidth = Math.round(baseWidth * pixelRatio);
   let canvasHeight = Math.round(baseHeight * pixelRatio);
   if (canvasWidth > maxCanvasDim || canvasHeight > maxCanvasDim) {
@@ -1578,6 +1654,35 @@ function rasterizeSvgToCanvas(img, rect, pixelRatio, transparentBg) {
   return { outputCanvas, ctx, canvasWidth, canvasHeight };
 }
 
+async function buildPngBlobFallback(target, pixelRatio, transparentBg) {
+  const options = {
+    pixelRatio,
+    cacheBust: true,
+    skipFonts: true,
+    backgroundColor: transparentBg ? undefined : '#FFFFFF',
+    style: transparentBg
+      ? {
+          background: 'transparent',
+          backgroundColor: 'transparent',
+          backgroundImage: 'none',
+          colorScheme: 'normal',
+        }
+      : undefined,
+  };
+
+  try {
+    const blob = await captureSnapshot(target, 'toBlob', options);
+    if (blob instanceof Blob && blob.size > 0) {
+      return blob;
+    }
+  } catch {
+    // Fall through to toPng
+  }
+
+  const pngDataUrl = await captureSnapshot(target, 'toPng', options);
+  return dataUrlToBlob(pngDataUrl);
+}
+
 async function buildPngBlob() {
   const transparentBg = els.transparentBgInput.checked;
   const target = els.snapshotExportFrame || els.snapshotNode;
@@ -1585,63 +1690,53 @@ async function buildPngBlob() {
   let windowRect = els.snapshotNode.getBoundingClientRect();
   let pixelRatio = getMaxPixelRatio(target);
 
-  const svgDataUrl = await captureSnapshot(
-    target,
-    'toSvg',
-    {
-      cacheBust: true,
-      skipFonts: true,
-      backgroundColor: undefined,
-      style: transparentBg
-        ? {
-            background: 'transparent',
-            backgroundColor: 'transparent',
-            backgroundImage: 'none',
-            colorScheme: 'normal',
-          }
-        : undefined,
-    },
-    () => {
-      rect = target.getBoundingClientRect();
-      windowRect = els.snapshotNode.getBoundingClientRect();
-      pixelRatio = getMaxPixelRatio(target);
-    }
-  );
-
-  const rawSvgXml = dataUriToSvgString(svgDataUrl);
-  const cleanSvgXml = transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml;
-  let img = await loadSvgAsImage(cleanSvgXml, false);
-  let { outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(
-    img,
-    rect,
-    pixelRatio,
-    transparentBg
-  );
-
-  if (transparentBg) {
-    try {
-      verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
-    } catch (err) {
-      if (err && err.name === 'SecurityError') {
-        img = await loadSvgAsImage(cleanSvgXml, true);
-        ({ outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(
-          img,
-          rect,
-          pixelRatio,
-          transparentBg
-        ));
-        verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
-      } else {
-        throw err;
+  try {
+    const svgDataUrl = await captureSnapshot(
+      target,
+      'toSvg',
+      {
+        cacheBust: true,
+        skipFonts: true,
+        backgroundColor: undefined,
+        style: transparentBg
+          ? {
+              background: 'transparent',
+              backgroundColor: 'transparent',
+              backgroundImage: 'none',
+              colorScheme: 'normal',
+            }
+          : undefined,
+      },
+      () => {
+        rect = target.getBoundingClientRect();
+        windowRect = els.snapshotNode.getBoundingClientRect();
+        pixelRatio = getMaxPixelRatio(target);
       }
-    }
-  }
+    );
 
-  const pngBlob = await canvasToPngBlob(outputCanvas);
-  if (transparentBg) {
-    await verifyPngBlobHeader(pngBlob);
+    const rawSvgXml = dataUriToSvgString(svgDataUrl);
+    const cleanSvgXml = transparentBg ? sanitizeSvgForTransparentExport(rawSvgXml) : rawSvgXml;
+    const img = await loadSvgAsImage(cleanSvgXml, false);
+    const { outputCanvas, ctx, canvasWidth, canvasHeight } = rasterizeSvgToCanvas(
+      img,
+      rect,
+      pixelRatio,
+      transparentBg
+    );
+
+    if (transparentBg) {
+      verifyCanvasTransparency(ctx, rect, windowRect, canvasWidth, canvasHeight);
+    }
+
+    const pngBlob = await canvasToPngBlob(outputCanvas);
+    if (transparentBg) {
+      await verifyPngBlobHeader(pngBlob);
+    }
+    return pngBlob;
+  } catch (primaryErr) {
+    console.warn('Primary SVG-to-PNG pipeline failed, using direct PNG fallback:', primaryErr);
+    return await buildPngBlobFallback(target, pixelRatio, transparentBg);
   }
-  return pngBlob;
 }
 
 let selectedDirectoryHandle = null;
@@ -1666,7 +1761,26 @@ async function ensureDirectoryPermission(dirHandle) {
 async function saveFileNative(blob, filename) {
   const base64Data = await blobToBase64(blob);
   const rawFolder = els.folderPathInput ? els.folderPathInput.value : '';
-  const normalized = normalizeFolderPath(rawFolder) || 'Documents/CodeSnap';
+  const normalized = normalizeFolderPath(rawFolder) || getDefaultFolderPath();
+  const mimeType = blob.type || getMimeTypeForFilename(filename);
+
+  if (hasNativeExportPlugin()) {
+    try {
+      const res = await NativeExport.saveFile({
+        base64: base64Data,
+        filename,
+        mimeType,
+        folderUri: selectedNativeFolderUri || '',
+        folderPath: normalized,
+      });
+      if (res && res.saved) {
+        return res.location || `${normalized}/${filename}`;
+      }
+    } catch (nativeErr) {
+      console.warn('NativeExport.saveFile failed, falling back to Capacitor Filesystem:', nativeErr);
+    }
+  }
+
   const segments = normalized.split('/');
   const firstLower = (segments[0] || '').toLowerCase();
   const restPath = segments.slice(1).join('/');
@@ -1712,11 +1826,7 @@ async function saveFileNative(blob, filename) {
 }
 
 async function saveSnapshotFile(blobOrDataUrl, filename) {
-  let blob = blobOrDataUrl;
-  if (!(blob instanceof Blob)) {
-    const res = await fetch(blobOrDataUrl);
-    blob = await res.blob();
-  }
+  const blob = blobOrDataUrl instanceof Blob ? blobOrDataUrl : dataUrlToBlob(blobOrDataUrl);
 
   if (isNativeApp()) {
     const savedLocation = await saveFileNative(blob, filename);
@@ -1770,14 +1880,16 @@ async function exportJpg() {
     pixelRatio,
     quality: 1.0,
     cacheBust: true,
+    skipFonts: true,
     backgroundColor: '#FFFFFF',
   });
-  return await saveSnapshotFile(dataUrl, getExportFilename('jpg'));
+  return await saveSnapshotFile(dataUrlToBlob(dataUrl), getExportFilename('jpg'));
 }
 
 async function exportSvg() {
   const dataUrl = await captureSnapshot(els.snapshotNode, 'toSvg', {
     cacheBust: true,
+    skipFonts: true,
     style: { boxShadow: 'none' },
   });
   const svgXml = dataUriToSvgString(dataUrl);
@@ -1797,15 +1909,16 @@ async function buildSnapshotFileForShare(format) {
       pixelRatio,
       quality: 1.0,
       cacheBust: true,
+      skipFonts: true,
       backgroundColor: '#FFFFFF',
     });
-    const res = await fetch(dataUrl);
-    const blob = await res.blob();
+    const blob = dataUrlToBlob(dataUrl);
     return new File([blob], getExportFilename('jpg'), { type: 'image/jpeg' });
   }
   if (format === 'svg') {
     const dataUrl = await captureSnapshot(els.snapshotNode, 'toSvg', {
       cacheBust: true,
+      skipFonts: true,
       style: { boxShadow: 'none' },
     });
     const svgXml = dataUriToSvgString(dataUrl);
@@ -1876,6 +1989,19 @@ async function handleShare() {
 
     if (isNativeApp()) {
       const base64Data = await blobToBase64(file);
+      const mimeType = file.type || getMimeTypeForFilename(file.name);
+
+      if (hasNativeExportPlugin()) {
+        await NativeExport.shareFile({
+          base64: base64Data,
+          filename: file.name,
+          mimeType,
+          title: 'Share snapshot',
+        });
+        showExportStatus(`Sharing ${file.name}`);
+        return;
+      }
+
       await Filesystem.writeFile({
         path: file.name,
         data: base64Data,
@@ -1947,7 +2073,7 @@ async function handleShare() {
     if ((err && err.name === 'AbortError') || /cancel/i.test(errMessage)) {
       return;
     }
-    if (file) {
+    if (file && !isNativeApp()) {
       triggerDownload(file, file.name);
       showExportStatus(`Share unavailable — downloaded ${file.name}`);
     } else {
@@ -1969,7 +2095,7 @@ function checkExternalLibraries() {
   if (!window.hljs) {
     missing.push('Highlight.js (syntax colors disabled)');
   }
-  if (!window.htmlToImage) {
+  if (!getHtmlToImage()) {
     missing.push('html-to-image (PNG/JPG/SVG export unavailable)');
   }
 
@@ -3533,15 +3659,18 @@ function setupFolderControls() {
   const wrap = els.folderSelectWrap;
   const presetBtns = els.folderPresetButtons || [];
 
-  const canUseDirectoryPicker = () =>
+  const canUseWebDirectoryPicker = () =>
     !isNativeApp() &&
     window.self === window.top &&
     typeof window.showDirectoryPicker === 'function';
 
+  const canUseNativeFolderPicker = () => hasNativeExportPlugin();
+
   const closePresetMenu = () => {
     if (!menu) return;
     menu.hidden = true;
-    menu.classList.remove('is-open-up');
+    menu.classList.remove('is-up');
+    if (wrap) wrap.classList.remove('is-open');
     if (browseBtn) browseBtn.setAttribute('aria-expanded', 'false');
   };
 
@@ -3560,13 +3689,14 @@ function setupFolderControls() {
     closeAllMenus(closePresetMenu);
     syncPresetHighlight();
     menu.hidden = false;
-    menu.classList.remove('is-open-up');
+    menu.classList.remove('is-up');
     if (wrap) {
+      wrap.classList.add('is-open');
       const rect = wrap.getBoundingClientRect();
       const spaceBelow = window.innerHeight - rect.bottom;
       const spaceAbove = rect.top;
-      if (spaceBelow < 210 && spaceAbove > spaceBelow) {
-        menu.classList.add('is-open-up');
+      if (spaceBelow < 220 && spaceAbove > spaceBelow) {
+        menu.classList.add('is-up');
       }
     }
     if (browseBtn) browseBtn.setAttribute('aria-expanded', 'true');
@@ -3575,19 +3705,19 @@ function setupFolderControls() {
   closeHandlers.push(closePresetMenu);
 
   const savedPath = normalizeFolderPath(loadFolderPathFromStorage());
+  selectedNativeFolderUri = loadFolderUriFromStorage();
   if (pathInput) {
     pathInput.value = savedPath || getDefaultFolderPath();
   }
 
   if (browseBtn) {
-    browseBtn.setAttribute('aria-haspopup', canUseDirectoryPicker() ? 'dialog' : 'listbox');
+    const usesSystemDialog = canUseNativeFolderPicker() || canUseWebDirectoryPicker();
+    browseBtn.setAttribute('aria-haspopup', usesSystemDialog ? 'dialog' : 'listbox');
     browseBtn.setAttribute('aria-expanded', 'false');
-    if (!canUseDirectoryPicker()) {
-      browseBtn.title = 'Choose folder path';
-    }
+    browseBtn.title = usesSystemDialog ? 'Choose folder on device' : 'Choose folder path';
   }
 
-  if (canUseDirectoryPicker()) {
+  if (canUseWebDirectoryPicker()) {
     loadDirectoryHandleFromDb().then((savedHandle) => {
       if (savedHandle) {
         selectedDirectoryHandle = savedHandle;
@@ -3606,6 +3736,10 @@ function setupFolderControls() {
     pathInput.addEventListener('input', () => {
       const normalized = normalizeFolderPath(pathInput.value);
       saveFolderPathToStorage(normalized);
+      if (selectedNativeFolderUri) {
+        selectedNativeFolderUri = '';
+        saveFolderUriToStorage('');
+      }
       if (selectedDirectoryHandle) {
         const firstSeg = normalized.split('/')[0] || '';
         if (firstSeg !== selectedDirectoryHandle.name) {
@@ -3640,7 +3774,27 @@ function setupFolderControls() {
 
   if (browseBtn) {
     browseBtn.addEventListener('click', async () => {
-      if (canUseDirectoryPicker()) {
+      if (canUseNativeFolderPicker()) {
+        closeAllMenus();
+        try {
+          const picked = await NativeExport.pickFolder();
+          if (picked && !picked.cancelled && picked.uri) {
+            selectedNativeFolderUri = picked.uri;
+            saveFolderUriToStorage(picked.uri);
+            const displayPath = normalizeFolderPath(picked.displayPath) || 'Selected Folder';
+            if (pathInput) {
+              pathInput.value = displayPath;
+            }
+            saveFolderPathToStorage(displayPath);
+            showExportStatus(`Save folder set to "${displayPath}"`);
+          }
+          return;
+        } catch (err) {
+          console.warn('Native folder picker failed, opening folder presets:', err);
+        }
+      }
+
+      if (canUseWebDirectoryPicker()) {
         closeAllMenus();
         try {
           const handle = await window.showDirectoryPicker({
@@ -3677,6 +3831,8 @@ function setupFolderControls() {
       if (!preset) return;
       selectedDirectoryHandle = null;
       clearDirectoryHandleFromDb();
+      selectedNativeFolderUri = '';
+      saveFolderUriToStorage('');
       if (pathInput) {
         pathInput.value = preset;
       }
@@ -3690,6 +3846,8 @@ function setupFolderControls() {
     resetBtn.addEventListener('click', () => {
       selectedDirectoryHandle = null;
       clearDirectoryHandleFromDb();
+      selectedNativeFolderUri = '';
+      saveFolderUriToStorage('');
       const defaultPath = getDefaultFolderPath();
       if (pathInput) {
         pathInput.value = defaultPath;
