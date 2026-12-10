@@ -1,4 +1,4 @@
-import { n as WebPlugin, r as buildRequestInit, t as Encoding } from "./index-DViGq36X.js";
+import { n as WebPlugin, r as buildRequestInit, t as Encoding } from "./index-BBSTj78V.js";
 // node_modules/@capacitor/filesystem/dist/esm/web.js
 function resolve(path) {
 	const posix = path.split("/").filter((item) => item !== ".");
@@ -403,7 +403,7 @@ var FilesystemWeb = class FilesystemWeb extends WebPlugin {
 				path: to,
 				directory: toDirectory
 			});
-		} catch (_a) {
+		} catch (e) {
 			const toPathComponents = to.split("/");
 			toPathComponents.pop();
 			const toPath = toPathComponents.join("/");
@@ -457,7 +457,7 @@ var FilesystemWeb = class FilesystemWeb extends WebPlugin {
 						recursive: false
 					});
 					if (doRename) await updateTime(to, ctime, fromObj.mtime);
-				} catch (_b) {}
+				} catch (e) {}
 				const contents = (await this.readdir({
 					path: from,
 					directory: fromDirectory
@@ -479,7 +479,7 @@ var FilesystemWeb = class FilesystemWeb extends WebPlugin {
 	isBase64String(str) {
 		try {
 			return btoa(atob(str)) == str;
-		} catch (_a) {
+		} catch (err) {
 			return false;
 		}
 	}
